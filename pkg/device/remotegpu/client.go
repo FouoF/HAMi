@@ -45,8 +45,10 @@ func clientInjectionEnabled(pod *corev1.Pod) bool {
 // Copy the known missing dependency from common Debian/Ubuntu and RPM layouts.
 // This intentionally does not attempt to bundle every runtime dependency.
 // When client injection is enabled, the client image must provide /opt/lupine/lib,
-// sh, cp, libnghttp2.so.14, and nvidia-smi. A missing nvidia-smi fails delivery.
-// NVIDIA_SMI_SOURCE overrides the nvidia-smi search and is set only by tests.
+// sh, cp, patchelf, libnghttp2.so.14, and nvidia-smi. A missing nvidia-smi or
+// patchelf fails delivery. docker/Dockerfile.lupine-client installs patchelf
+// onto the upstream client image. NVIDIA_SMI_SOURCE overrides the nvidia-smi
+// search and is set only by tests.
 // The pod's Lupine server starts beside it on the GPU node, so delivery then
 // waits until nvidia-smi reaches the server: a workload that starts first
 // would find no GPU.
@@ -76,6 +78,20 @@ install_nvidia_smi() {
     chmod 755 "$target/` + clientSMIWrapperName + `"
 }
 [ "$#" -gt 0 ] || set -- /usr/lib/*-linux-gnu /lib/*-linux-gnu /usr/lib64 /lib64 /usr/lib /lib
+set_origin_rpath() {
+    command -v patchelf >/dev/null 2>&1 || {
+        echo "patchelf not found in the client image" >&2
+        return 1
+    }
+    # DT_RPATH is searched before LD_LIBRARY_PATH, so the copied libnghttp2
+    # stays beside the shim even when the workload already has another copy.
+    # Skip symlinks; patchelf on libcuda.so would rewrite libcuda.so.1 twice.
+    for lib in "$target"/libcuda.so.1 "$target"/libnvidia-ml.so.1 "$target"/libnccl.so.* "$target"/libnvshmem_host.so.* "$target"/libamdhip64.so.*; do
+        [ -e "$lib" ] || continue
+        [ -L "$lib" ] && continue
+        patchelf --force-rpath --set-rpath '$ORIGIN' "$lib"
+    done
+}
 wait_for_server() {
     [ -n "${LUPINE_SERVER:-}" ] || return 0
     echo "waiting for Lupine server $LUPINE_SERVER"
@@ -87,6 +103,7 @@ for directory in "$@"; do
     if [ -f "$directory/libnghttp2.so.14" ]; then
         cp -L "$directory/libnghttp2.so.14" "$target/libnghttp2.so.14"
         install_nvidia_smi
+        set_origin_rpath
         wait_for_server
         exit 0
     fi

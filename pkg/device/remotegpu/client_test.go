@@ -265,10 +265,11 @@ func TestClientDeliveryKnownDependency(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("sh", "-ec", clientDeliveryScript, "delivery-test", source, target, filepath.Join(root, "missing"), libraries)
-			cmd.Env = append(os.Environ(), "NVIDIA_SMI_SOURCE="+smi)
+			cmd.Env = append(os.Environ(), "NVIDIA_SMI_SOURCE="+smi, patchelfStubEnv(t, root))
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("delivery: %v: %s", err, output)
 			}
+			assertOriginRPath(t, root, filepath.Join(target, "libcuda.so.1"))
 			got, err := os.ReadFile(filepath.Join(target, "libnghttp2.so.14"))
 			if err != nil || string(got) != "nghttp2" {
 				t.Fatalf("dependency: %q, %v", got, err)
@@ -363,11 +364,65 @@ func TestClientDeliveryWaitsForTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", "-ec", clientDeliveryScript, "delivery-test", source, target, libraries)
-	cmd.Env = append(os.Environ(), "NVIDIA_SMI_SOURCE="+smi, "LUPINE_SERVER=10.0.0.5:14834")
+	cmd.Env = append(os.Environ(), "NVIDIA_SMI_SOURCE="+smi, "LUPINE_SERVER=10.0.0.5:14834", patchelfStubEnv(t, root))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("delivery: %v: %s", err, output)
 	}
 	if runs, _ := os.ReadFile(filepath.Join(root, "runs")); strings.TrimSpace(string(runs)) != "2" {
 		t.Fatalf("nvidia-smi ran %q times, want 2", runs)
+	}
+}
+
+func TestClientDeliveryRequiresPatchelf(t *testing.T) {
+	root := t.TempDir()
+	source, target, libraries := filepath.Join(root, "driver"), filepath.Join(root, "delivered"), filepath.Join(root, "lib")
+	for _, path := range []string{source, target, libraries} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	smi := filepath.Join(root, "nvidia-smi")
+	for path, data := range map[string]string{
+		filepath.Join(source, "libcuda.so.1"):        "driver",
+		filepath.Join(libraries, "libnghttp2.so.14"): "nghttp2",
+		smi: "smi",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", "-ec", clientDeliveryScript, "delivery-test", source, target, libraries)
+	cmd.Env = append(os.Environ(), "NVIDIA_SMI_SOURCE="+smi, "PATH=/usr/bin:/bin")
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "patchelf not found") {
+		t.Fatalf("missing patchelf: %v: %s", err, output)
+	}
+}
+
+func patchelfStubEnv(t *testing.T, root string) string {
+	t.Helper()
+	bin := filepath.Join(root, "patchelf-bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(root, "patchelf.log")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + logPath + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "patchelf"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return "PATH=" + bin + ":" + os.Getenv("PATH")
+}
+
+func assertOriginRPath(t *testing.T, root, lib string) {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join(root, "patchelf.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(log)
+	for _, want := range []string{"--force-rpath", "--set-rpath", "$ORIGIN", lib} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("patchelf log missing %q: %s", want, text)
+		}
 	}
 }

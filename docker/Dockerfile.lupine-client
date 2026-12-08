@@ -1,0 +1,11 @@
+# RemoteGPU client delivery image.
+# Upstream Lupine does not ship patchelf. Pod start cannot download it, so the
+# package is installed in this image. The delivery init container then sets
+# DT_RPATH=$ORIGIN on the copied shims.
+ARG LUPINE_CLIENT_IMAGE=ghcr.io/lupinemachines/lupine-client:cuda-13.3.1-ubuntu24.04@sha256:0ccd8a481e72646797e8967ccdbf42aa404defe722441cf672bdde6e69c7a199
+FROM ${LUPINE_CLIENT_IMAGE}
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends patchelf \
+    && rm -rf /var/lib/apt/lists/*

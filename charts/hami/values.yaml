@@ -876,7 +876,10 @@ devices:
     # requests only as placement filters. An explicit image reference is used unchanged.
     libImage:
     # -- Client image used to deliver Lupine libraries, libnghttp2, and nvidia-smi for the CUDA/vLLM examples; empty disables delivery.
-    # It must contain `/opt/lupine/lib`, `sh`, `cp`, `libnghttp2.so.14`, and `nvidia-smi`. Injection fails when `nvidia-smi` is missing.
+    # It must contain `patchelf`, `/opt/lupine/lib`, `sh`, `cp`, `libnghttp2.so.14`, and `nvidia-smi`. Injection fails when `patchelf` or `nvidia-smi` is missing.
+    # Delivery copies the shims, then runs `patchelf --force-rpath --set-rpath '$ORIGIN'` so `libnghttp2.so.14` loads from the same directory.
+    # `docker/Dockerfile.lupine-client` installs `patchelf` onto the upstream client image. Pod start does not download packages.
+    # The upstream image reference does not include `patchelf`. Build that Dockerfile and set this to the result before enabling delivery.
     # Delivery then waits until nvidia-smi reaches the Pod's lupine server.
     # Match the server version and workload ABI; an empty string disables delivery.
     # `global.imageSource=cn` prefixes the upstream Lupine client reference with `m.daocloud.io/`; other repositories are unchanged.
@@ -912,7 +915,7 @@ devices:
         # -- Repository of the lupine server container image.
         repository: "lupinemachines/lupine-server"
         # -- Tag and digest of the lupine server container image; does not inherit `global.imageTag`.
-        tag: "cuda-13.3.1-ubuntu24.04@sha256:79f023523ed0ea8704b6e3634c5831ed2d4210a0a8c7ed700a3bcdbbf7c9e1a3"
+        tag: "cuda-13.3.1-ubuntu24.04@sha256:c0ae93da164d6d8531a068ae4e6790d904b641a35c0ed09e5162978ea6ab1c1e"
         # -- Pull policy of the lupine server container image: `Always`, `IfNotPresent`, or `Never`.
         pullPolicy: IfNotPresent
         # -- Names of existing image pull Secrets for the lupine server Pods, added after
