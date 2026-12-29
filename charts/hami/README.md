@@ -53,6 +53,8 @@ Values are listed in the same order as in [values.yaml](values.yaml).
 | scheduler.mode | string | `"extender"` | Choose `extender` for the existing HTTP scheduler or `framework` to run the bundled Kubernetes 1.38 scheduler with the HAMi plugin. |
 | scheduler.framework.scoreWeight | int | `1` | Weight of HAMi device scoring alongside the other scheduler plugins. |
 | scheduler.framework.podGroupPlacement | bool | `false` | Enable native PodGroup placement. Requires GenericWorkload and TopologyAwareWorkloadScheduling on the control plane. |
+| scheduler.framework.placement.maxSearchTime | string | `"3s"` | Positive Go duration for one HAMi PodGroup placement search across all topology domains. Checked between operations. Completed candidates are kept on timeout. |
+| scheduler.framework.placement.maxPlacements | int | `100` | Maximum number of candidates returned per HAMi PodGroup placement search. Must be a positive integer. Kubernetes independently limits placement scoring. |
 | scheduler.framework.extraArgs | list | `[]` | Additional arguments for the bundled Framework scheduler. |
 | scheduler.nodeName | string | `""` | Node to run the scheduler Pod on, bypassing scheduling, for example when HAMi replaces the default scheduler. Empty lets Kubernetes place it; `scheduler.nodeSelector` can also be set. |
 | scheduler.overwriteEnv | string | `"false"` | Default for whether the admission webhook hides devices from containers that request none: `NVIDIA_VISIBLE_DEVICES=none` for NVIDIA and an empty `ASCEND_VISIBLE_DEVICES` for Ascend. The Pod annotations `hami.io/overwrite-env` and `hami.io/overwrite-env-containers` override it. |

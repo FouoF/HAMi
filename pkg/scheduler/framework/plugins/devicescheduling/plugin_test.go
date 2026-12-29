@@ -149,7 +149,7 @@ func setup(t *testing.T) (*Plugin, *backend, *corev1.Pod) {
 		store.SetInventory(inventory(name))
 	}
 	noVictims := func(fwk.PodGroupCycleState, []fwk.NodeInfo) (map[k8stypes.UID]*corev1.Pod, error) { return nil, nil }
-	plugin := newPlugin(t.Context(), nil, store, nil, noVictims)
+	plugin := newPlugin(t.Context(), nil, store, nil, noVictims, DefaultPlacementLimits())
 	plugin.EnablePreemption(true)
 	return plugin, b, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "task"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gpu"}}}}
 }

@@ -68,6 +68,11 @@ scheduler:
     scoreWeight: 1
     # -- Enable native PodGroup placement. Requires GenericWorkload and TopologyAwareWorkloadScheduling on the control plane.
     podGroupPlacement: false
+    placement:
+      # -- Positive Go duration for one HAMi PodGroup placement search across all topology domains. Checked between operations. Completed candidates are kept on timeout.
+      maxSearchTime: 3s
+      # -- Maximum number of candidates returned per HAMi PodGroup placement search. Must be a positive integer. Kubernetes independently limits placement scoring.
+      maxPlacements: 100
     # -- Additional arguments for the bundled Framework scheduler.
     extraArgs: []
   # -- Node to run the scheduler Pod on, bypassing scheduling, for example when HAMi replaces the default scheduler. Empty lets Kubernetes place it;

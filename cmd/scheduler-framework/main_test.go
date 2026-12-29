@@ -184,7 +184,7 @@ func runBinding(t *testing.T, gang, preempt bool) {
 	factory := scheduler.NewInformerFactory(cs, 0, nil)
 	var active *devicescheduling.Plugin
 	reg := frameworkruntime.Registry{devicescheduling.Name: func(c context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
-		p, err := devicescheduling.NewWithHandle(c, h, groupVictims)
+		p, err := devicescheduling.NewWithHandle(c, h, groupVictims, devicescheduling.DefaultPlacementLimits())
 		if err != nil {
 			return nil, err
 		}

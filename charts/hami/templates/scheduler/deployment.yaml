@@ -173,6 +173,8 @@ spec:
             - --feature-gates=GenericWorkload=true,TopologyAwareWorkloadScheduling=true
             {{- end }}
             {{- include "hami-vgpu.scheduler.topologyFlags" . | nindent 12 }}
+            - "--placement-max-search-time={{ .Values.scheduler.framework.placement.maxSearchTime }}"
+            - --placement-max-placements={{ .Values.scheduler.framework.placement.maxPlacements }}
             - --device-preemption={{ .Values.scheduler.preemption.enabled }}
             - --device-plugin-namespace={{ include "hami-vgpu.namespace" . }}
             - --device-plugin-service-account={{ include "hami-vgpu.device-plugin" . }}

@@ -36,6 +36,14 @@ tests:
           path: spec.template.spec.containers[0].command
           content: --topology-score-weight=20
         template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --placement-max-search-time=3s
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --placement-max-placements=100
+        template: scheduler/deployment.yaml
       - matchRegex:
           path: data["config.yaml"]
           pattern: 'HAMiDeviceScheduling'
@@ -73,9 +81,19 @@ tests:
       scheduler.mode: framework
       scheduler.framework.podGroupPlacement: true
       scheduler.topology.tierLabels: hami.io/rackid,hami.io/superpodid
+      scheduler.framework.placement.maxSearchTime: 750ms
+      scheduler.framework.placement.maxPlacements: 7
       scheduler.topology.mode: hard
       scheduler.topology.scoreWeight: 0
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --placement-max-search-time=750ms
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --placement-max-placements=7
+        template: scheduler/deployment.yaml
       - contains:
           path: spec.template.spec.containers[0].command
           content: --topology-tier-labels=hami.io/rackid,hami.io/superpodid
@@ -95,4 +113,36 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: scheduler.framework.topologyTierLabels has moved to scheduler.topology.tierLabels
+        template: validate-values.yaml
+  - it: rejects placement maxSearchTime set to 0s
+    set:
+      scheduler.mode: framework
+      scheduler.framework.placement.maxSearchTime: 0s
+    asserts:
+      - failedTemplate:
+          errorPattern: scheduler.framework.placement.maxSearchTime must be a positive
+        template: validate-values.yaml
+  - it: rejects placement maxSearchTime set to bogus
+    set:
+      scheduler.mode: framework
+      scheduler.framework.placement.maxSearchTime: bogus
+    asserts:
+      - failedTemplate:
+          errorPattern: scheduler.framework.placement.maxSearchTime must be a positive
+        template: validate-values.yaml
+  - it: rejects placement maxPlacements set to 0
+    set:
+      scheduler.mode: framework
+      scheduler.framework.placement.maxPlacements: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: scheduler.framework.placement.maxPlacements must be a positive
+        template: validate-values.yaml
+  - it: rejects placement maxPlacements set to 1.5
+    set:
+      scheduler.mode: framework
+      scheduler.framework.placement.maxPlacements: 1.5
+    asserts:
+      - failedTemplate:
+          errorPattern: scheduler.framework.placement.maxPlacements must be a positive
         template: validate-values.yaml

@@ -55,6 +55,7 @@ func main() {
 	var path string
 	var http endpoints
 	var preemption bool
+	placement := devicescheduling.DefaultPlacementLimits()
 	var active *devicescheduling.Plugin
 	factory := func(ctx context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
 		if active != nil {
@@ -88,7 +89,7 @@ func main() {
 			return nil, fmt.Errorf("invalid topology mode %q", config.TopologyMode)
 		}
 
-		plugin, err := devicescheduling.NewWithHandle(ctx, h, groupVictims)
+		plugin, err := devicescheduling.NewWithHandle(ctx, h, groupVictims, placement)
 		if err != nil {
 			return nil, err
 		}
@@ -121,6 +122,8 @@ func main() {
 	flags.StringVar(&config.TopologyMode, "topology-mode", util.TopologyModeSoft, "Topology policy for native PodGroups")
 	flags.StringVar(&config.TopologyTierLabels, "topology-tier-labels", "", "Comma-separated topology labels in order of increasing distance")
 	flags.Float32Var(&config.TopologyScoreWeight, "topology-score-weight", config.DefaultTopologyScoreWeight, "Weight for placement locality")
+	flags.DurationVar(&placement.MaxSearchTime, "placement-max-search-time", placement.MaxSearchTime, "Time budget for one HAMi PodGroup placement search")
+	flags.IntVar(&placement.MaxPlacements, "placement-max-placements", placement.MaxPlacements, "Maximum candidate placements per HAMi PodGroup search")
 	flags.BoolVar(&http.legacy, "legacy-metrics", false, "Include legacy HAMi metrics")
 	flags.StringVar(&http.metrics, "hami-metrics-address", "", "HAMi Prometheus listen address")
 	flags.StringVar(&http.address, "hami-http-address", "", "HAMi webhook and health endpoint address")

@@ -76,9 +76,38 @@ func (p *Plugin) InspectReservedMemory() map[string]map[string]int64 {
 	return out
 }
 
+type placementMetrics struct {
+	duration   prometheus.Histogram
+	candidates prometheus.Histogram
+	exhausted  *prometheus.CounterVec
+}
+
+func newPlacementMetrics() placementMetrics {
+	m := placementMetrics{
+		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "hami_scheduler_placement_search_duration_seconds",
+			Help:    "Time spent generating HAMi PodGroup placements, excluding native placement evaluation.",
+			Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 3, 5, 10, 30},
+		}),
+		candidates: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "hami_scheduler_placement_candidates",
+			Help:    "Number of candidate placements returned per HAMi PodGroup search.",
+			Buckets: []float64{0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000},
+		}),
+		exhausted: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "hami_scheduler_placement_budget_exhausted_total",
+			Help: "HAMi PodGroup searches that reached a placement generation limit.",
+		}, []string{"reason"}),
+	}
+	for _, reason := range []string{limitTime, limitPlacements} {
+		m.exhausted.WithLabelValues(reason)
+	}
+	return m
+}
+
 func (p *Plugin) Registry(legacy bool) *prometheus.Registry {
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(metrics.NewBuildInfoCollector(), p.pending, p.waitTime)
+	reg.MustRegister(metrics.NewBuildInfoCollector(), p.pending, p.waitTime, p.placementMetrics.duration, p.placementMetrics.candidates, p.placementMetrics.exhausted)
 	monitoring.NewClusterManager("vGPU", reg, p, legacy)
 	return reg
 }

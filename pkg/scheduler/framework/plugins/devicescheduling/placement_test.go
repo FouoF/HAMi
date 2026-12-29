@@ -17,6 +17,7 @@ limitations under the License.
 package devicescheduling
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,9 +66,16 @@ func TestJointPlacements(t *testing.T) {
 	result, st := p.GeneratePlacements(t.Context(), state, g, parent)
 	require.Nil(t, st)
 	require.Len(t, result.Placements, 2)
-	for i, pl := range result.Placements {
+	anchors := []string{}
+	for _, pl := range result.Placements {
 		require.Equal(t, parent.Nodes, pl.Nodes)
 		cycle := &cycle{placement: state.PlacementState(pl)}
+		target, err := placementTarget(cycle, first.UID)
+		require.NoError(t, err)
+		require.NotNil(t, target)
+		anchors = append(anchors, target.node)
+		i := slices.IndexFunc(pl.Nodes, func(node fwk.NodeInfo) bool { return node.Node().Name == target.node })
+		require.NotEqual(t, -1, i)
 		_, st = p.PreFilter(t.Context(), cycle, first, pl.Nodes)
 		require.Nil(t, st)
 		require.Equal(t, fwk.UnschedulableAndUnresolvable, p.Filter(t.Context(), cycle, first, pl.Nodes[1-i]).Code())
@@ -75,6 +83,7 @@ func TestJointPlacements(t *testing.T) {
 		require.Nil(t, p.Reserve(t.Context(), cycle, first, pl.Nodes[i].Node().Name))
 		require.Nil(t, p.allocations.Lookup(first.UID))
 	}
+	require.ElementsMatch(t, []string{"a", "b"}, anchors)
 	first.Annotations[util.TopologyHighestTierAnnotationKey] = "0"
 	first.Annotations[util.TopologyModeAnnotationKey] = util.TopologyModeHard
 	result, st = p.GeneratePlacements(t.Context(), state, g, parent)

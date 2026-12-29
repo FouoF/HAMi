@@ -85,10 +85,13 @@ type constraints struct {
 	nodes     map[string]fwk.NodeInfo
 }
 
-func placementConstraints(group fwk.PodGroupInfo, parent *fwk.Placement) (*constraints, error) {
+func placementConstraints(group fwk.PodGroupInfo, parent *fwk.Placement, stopped func() bool) (*constraints, error) {
 	c := &constraints{highest: -1, nodes: map[string]fwk.NodeInfo{}}
 	var nodes []*corev1.Node
 	for _, n := range parent.Nodes {
+		if stopped() {
+			return nil, nil
+		}
 		nodes = append(nodes, n.Node())
 		c.nodes[n.Node().Name] = n
 		for _, pi := range n.GetPods() {
@@ -165,9 +168,12 @@ func (c *constraints) domain(name string) (string, bool) {
 	return key, true
 }
 
-func (c *constraints) domains() map[string][]string {
+func (c *constraints) domains(stopped func() bool) map[string][]string {
 	out := map[string][]string{}
 	for name := range c.nodes {
+		if stopped() {
+			return nil
+		}
 		key, ok := c.domain(name)
 		if !ok {
 			continue

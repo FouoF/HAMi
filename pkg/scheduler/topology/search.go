@@ -81,11 +81,14 @@ func AssignWithin(nodes []string, fits map[string]DomainFit, pinnedNode string, 
 	if budget == nil {
 		budget = &SearchBudget{}
 	}
-	assigned, matched := match(nodes, fits, pinnedNode, remaining)
+	if budget.stopped() {
+		return nil, false
+	}
+	assigned, matched := match(nodes, fits, pinnedNode, remaining, budget)
 	if matched && accepted(assigned, verify, budget.Joint) {
 		return assigned, true
 	}
-	if verify == nil {
+	if verify == nil || budget.stopped() {
 		return nil, false
 	}
 	// The fast matcher uses a greedy per-node capacity count, which is only
@@ -98,7 +101,7 @@ func AssignWithin(nodes []string, fits map[string]DomainFit, pinnedNode string, 
 // most the number of members its shared-usage simulation admitted, and an
 // augmenting path lets a member displace another member from a node that is
 // already full. Member 0 is pinned to its anchor and cannot be displaced.
-func match(nodes []string, fits map[string]DomainFit, pinnedNode string, remaining int) (map[string][]int, bool) {
+func match(nodes []string, fits map[string]DomainFit, pinnedNode string, remaining int, budget *SearchBudget) (map[string][]int, bool) {
 	if remaining <= 0 {
 		return nil, false
 	}
@@ -121,6 +124,9 @@ func match(nodes []string, fits map[string]DomainFit, pinnedNode string, remaini
 	}
 	var assign func(member int, visited []bool) bool
 	assign = func(member int, visited []bool) bool {
+		if budget.stopped() {
+			return false
+		}
 		for index, nodeID := range nodes {
 			nodeFit := fits[nodeID]
 			if visited[index] || member >= len(nodeFit.Admits) || !nodeFit.Admits[member] {
@@ -137,6 +143,9 @@ func match(nodes []string, fits map[string]DomainFit, pinnedNode string, remaini
 					continue
 				}
 				if !assign(displaced, visited) {
+					if budget.stopped() {
+						return false
+					}
 					continue
 				}
 				assigned[nodeID] = slices.DeleteFunc(assigned[nodeID], func(existing int) bool {
@@ -190,6 +199,9 @@ func search(nodes []string, fits map[string]DomainFit, pinnedNode string, remain
 	}
 	choices := make([]memberChoice, 0, remaining-start)
 	for member := start; member < remaining; member++ {
+		if budget.stopped() {
+			return nil, false
+		}
 		candidateNodes := make([]string, 0, len(nodes))
 		for _, nodeID := range nodes {
 			nodeFit := fits[nodeID]
@@ -211,6 +223,9 @@ func search(nodes []string, fits map[string]DomainFit, pinnedNode string, remain
 
 	maxMembers := make(map[string]int, len(nodes))
 	for _, nodeID := range nodes {
+		if budget.stopped() {
+			return nil, false
+		}
 		maxMembers[nodeID] = admittedCount(fits[nodeID])
 	}
 
@@ -264,6 +279,9 @@ func search(nodes []string, fits map[string]DomainFit, pinnedNode string, remain
 // call. Sharing it keeps a wide domain from multiplying the exponential search
 // by its number of anchors. Once exhausted the search fails closed.
 type SearchBudget struct {
+	// Stop optionally interrupts both fast matching and fallback search.
+	// The extender leaves it nil and only bounds the fallback.
+	Stop     func() bool
 	Attempts int
 	// joint rechecks a complete assignment for quota and fleet-wide devices.
 	// Per-node verification cannot see those, because each node is simulated
@@ -282,7 +300,14 @@ func accepted(assigned map[string][]int, verify func(string, []int) bool, joint 
 	return joint == nil || joint(assigned)
 }
 
+func (b *SearchBudget) stopped() bool {
+	return b.Stop != nil && b.Stop()
+}
+
 func (b *SearchBudget) Spend() bool {
+	if b.stopped() {
+		return false
+	}
 	if b.Deadline.IsZero() {
 		b.Deadline = time.Now().Add(MaxSearchTime)
 	}

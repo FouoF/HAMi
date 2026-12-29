@@ -18,9 +18,11 @@ package devicescheduling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -35,7 +37,14 @@ import (
 var _ fwk.PlacementGeneratePlugin = (*Plugin)(nil)
 var _ fwk.PlacementScorePlugin = (*Plugin)(nil)
 
+const (
+	limitTime       = "time"
+	limitPlacements = "placements"
+)
+
 type jointSearch struct {
+	deadline    time.Time
+	exhausted   string
 	plugin      *Plugin
 	pods        []*corev1.Pod
 	requests    []*request
@@ -45,9 +54,25 @@ type jointSearch struct {
 	failure     *fwk.Status
 }
 
+// Stop cooperatively between units of work. A vendor Fit already in progress
+// must return before the search can stop. Only complete plans are published.
+func (s *jointSearch) stopped() bool {
+	if s.failure != nil || s.exhausted != "" {
+		return true
+	}
+	if err := s.ctx.Err(); err != nil {
+		s.failure = fwk.AsStatus(err)
+		return true
+	}
+	if !time.Now().Before(s.deadline) {
+		s.exhausted = limitTime
+		return true
+	}
+	return false
+}
+
 func (s *jointSearch) selectMember(index int, name string, trials tentative) (*assignment, float64) {
-	if s.ctx.Err() != nil {
-		s.failure = fwk.AsStatus(s.ctx.Err())
+	if s.stopped() {
 		return nil, 0
 	}
 	pod, r := s.pods[index], s.requests[index]
@@ -78,6 +103,9 @@ func (s *jointSearch) capacity(name string) topology.DomainFit {
 	free := base
 	trials := tentative{}
 	for i, pod := range s.pods {
+		if s.stopped() {
+			return f
+		}
 		h := s.hosts[i]
 		match, err := h.matches(s.ctx, pod, node.Node())
 		if err != nil {
@@ -148,7 +176,8 @@ func (s *jointSearch) replay(assigned map[string][]int) *jointPlan {
 	return plan
 }
 
-func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement) (*fwk.GeneratePlacementsResult, *fwk.Status) {
+func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement) (result *fwk.GeneratePlacementsResult, status *fwk.Status) {
+	start := time.Now()
 	removed, err := p.groupVictims(state, parent.Nodes)
 	if err != nil {
 		return nil, fwk.AsStatus(err)
@@ -157,61 +186,106 @@ func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycle
 	if !slices.ContainsFunc(pods, needsPlacement) {
 		return &fwk.GeneratePlacementsResult{Placements: []*fwk.Placement{parent}}, nil
 	}
-	c, err := placementConstraints(group, parent)
+	search := jointSearch{ctx: ctx, plugin: p, pods: pods, deadline: start.Add(p.placementLimits.MaxSearchTime)}
+	defer func() {
+		m := &p.placementMetrics
+		m.duration.Observe(time.Since(start).Seconds())
+		count := 0
+		if result != nil {
+			count = len(result.Placements)
+		}
+		m.candidates.Observe(float64(count))
+		if search.exhausted != "" {
+			m.exhausted.WithLabelValues(search.exhausted).Inc()
+		}
+	}()
+	result = new(fwk.GeneratePlacementsResult)
+	if search.stopped() {
+		return result, search.failure
+	}
+	c, err := placementConstraints(group, parent, search.stopped)
 	if err != nil {
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, err.Error())
 	}
-	search := jointSearch{ctx: ctx, plugin: p, pods: pods, constraints: c}
+	if search.stopped() {
+		return result, search.failure
+	}
+	search.constraints = c
+	// Parsing can block on informer synchronization. Bound the wait without
+	// converting cancellation of the scheduling cycle into a successful search.
+	parseCtx, cancel := context.WithDeadline(ctx, search.deadline)
+	defer cancel()
 	for _, pod := range pods {
-		r, st := p.parseRequest(ctx, pod, parent.Nodes)
+		if search.stopped() {
+			return result, search.failure
+		}
+		r, st := p.parseRequest(parseCtx, pod, parent.Nodes)
 		if st != nil {
+			if errors.Is(st.AsError(), context.DeadlineExceeded) && search.stopped() {
+				return result, search.failure
+			}
 			return nil, st
 		}
 		r.removed = removed
 		search.requests = append(search.requests, r)
 		search.hosts = append(search.hosts, newHostRequest(pod))
 	}
-	result := new(fwk.GeneratePlacementsResult)
-	var verified *jointPlan
-	budget := &topology.SearchBudget{Joint: func(assigned map[string][]int) bool {
-		verified = search.replay(assigned)
-		return verified != nil
-	}}
-	domains := c.domains()
-	for _, domain := range slices.Sorted(maps.Keys(domains)) {
-		names := domains[domain]
-		slices.Sort(names)
-		fits := map[string]topology.DomainFit{}
-		for _, name := range names {
-			fits[name] = search.capacity(name)
-			if search.failure != nil {
-				return nil, search.failure
-			}
-		}
-		if _, ok := topology.AssignWithin(names, fits, "", len(pods), budget, search.verify); !ok {
-			continue
-		}
-		// Domains partition nodes. Distinct anchors always differ at member 0,
-		// so two emitted placements cannot have the same assignment.
-		for _, anchor := range names {
-			if !fits[anchor].Admits[0] {
-				continue
-			}
-			if _, ok := topology.AssignWithin(names, fits, anchor, len(pods), budget, search.verify); !ok {
-				continue
-			}
-			placement := &fwk.Placement{Name: fmt.Sprintf("hami-plan-%d", len(result.Placements))}
-			for _, name := range names {
-				if slices.ContainsFunc(pods, func(pod *corev1.Pod) bool { return verified.members[pod.UID].node == name }) {
-					placement.Nodes = append(placement.Nodes, c.nodes[name])
-				}
-			}
-			state.PlacementState(placement).Write(planKey, verified)
-			result.Placements = append(result.Placements, placement)
-		}
-	}
+	search.generate(state, result)
 	if search.failure != nil {
 		return nil, search.failure
 	}
 	return result, nil
+}
+
+// Each accepted joint check is already a complete plan, including the
+// initial unpinned domain probe. Publish it once and skip its anchor below.
+func (s *jointSearch) generate(state fwk.PodGroupCycleState, result *fwk.GeneratePlacementsResult) {
+	var anchor string
+	budget := &topology.SearchBudget{Deadline: s.deadline, Stop: s.stopped}
+	budget.Joint = func(assigned map[string][]int) bool {
+		plan := s.replay(assigned)
+		if plan == nil || s.stopped() {
+			return false
+		}
+		selected := make(map[string]struct{})
+		for _, member := range plan.members {
+			selected[member.node] = struct{}{}
+		}
+		placement := &fwk.Placement{Name: fmt.Sprintf("hami-plan-%d", len(result.Placements))}
+		for _, name := range slices.Sorted(maps.Keys(selected)) {
+			placement.Nodes = append(placement.Nodes, s.constraints.nodes[name])
+		}
+		state.PlacementState(placement).Write(planKey, plan)
+		result.Placements = append(result.Placements, placement)
+		anchor = plan.members[s.pods[0].UID].node
+		if len(result.Placements) >= s.plugin.placementLimits.MaxPlacements {
+			s.exhausted = limitPlacements
+		}
+		return true
+	}
+	domains := s.constraints.domains(s.stopped)
+	for _, domain := range slices.Sorted(maps.Keys(domains)) {
+		names := domains[domain]
+		slices.Sort(names)
+		fits := make(map[string]topology.DomainFit, len(names))
+		for _, name := range names {
+			if s.stopped() {
+				return
+			}
+			fits[name] = s.capacity(name)
+		}
+		if _, ok := topology.AssignWithin(names, fits, "", len(s.pods), budget, s.verify); !ok {
+			continue
+		}
+		firstAnchor := anchor
+		for _, name := range names {
+			if s.stopped() {
+				return
+			}
+			if name == firstAnchor || !fits[name].Admits[0] {
+				continue
+			}
+			topology.AssignWithin(names, fits, name, len(s.pods), budget, s.verify)
+		}
+	}
 }

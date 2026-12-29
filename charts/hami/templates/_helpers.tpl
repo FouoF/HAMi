@@ -566,6 +566,19 @@ is not hcu. Any other explicit value is kept.
     {{- fail (printf "scheduler.preemption.enabled requires kube-scheduler 1.38 or later, got %s" $version) -}}
   {{- end -}}
 {{- end -}}
+{{- if eq .Values.scheduler.mode "framework" -}}
+  {{- $placement := .Values.scheduler.framework.placement -}}
+  {{- if not (kindIs "map" $placement) -}}
+    {{- fail "scheduler.framework.placement must be an object with maxSearchTime and maxPlacements" -}}
+  {{- end -}}
+  {{- $duration := toString $placement.maxSearchTime -}}
+  {{- if or (not (regexMatch `^(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+$` $duration)) (not (regexMatch "[1-9]" $duration)) -}}
+    {{- fail "scheduler.framework.placement.maxSearchTime must be a positive Go duration such as 500ms or 3s" -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[1-9][0-9]*$" (toString $placement.maxPlacements)) -}}
+    {{- fail "scheduler.framework.placement.maxPlacements must be a positive integer" -}}
+  {{- end -}}
+{{- end -}}
 {{- if and (eq .Values.scheduler.mode "framework") .Values.scheduler.framework.topologyTierLabels -}}
   {{- fail "scheduler.framework.topologyTierLabels has moved to scheduler.topology.tierLabels" -}}
 {{- end -}}

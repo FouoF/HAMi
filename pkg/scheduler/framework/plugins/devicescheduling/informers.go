@@ -35,11 +35,14 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 )
 
-func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims) (*Plugin, error) {
+func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims, limits PlacementLimits) (*Plugin, error) {
+	if err := limits.validate(); err != nil {
+		return nil, err
+	}
 	if victims == nil {
 		return nil, fmt.Errorf("missing PodGroup victim reader")
 	}
-	p := newPlugin(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h, victims)
+	p := newPlugin(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h, victims, limits)
 	p.recorder = h.EventRecorder()
 	p.allocate.Profile = h.ProfileName()
 	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
