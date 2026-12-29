@@ -39,6 +39,7 @@ type jointSearch struct {
 	plugin      *Plugin
 	pods        []*corev1.Pod
 	requests    []*request
+	hosts       []hostRequest
 	constraints *constraints
 	ctx         context.Context
 	failure     *fwk.Status
@@ -72,12 +73,27 @@ func (s *jointSearch) selectMember(index int, name string, trials tentative) (*a
 // second count seeds the fast matcher but never limits fallback search.
 func (s *jointSearch) capacity(name string) topology.DomainFit {
 	f := topology.DomainFit{Admits: make([]bool, len(s.pods))}
+	node := s.constraints.nodes[name]
+	base := availableHost(node)
+	free := base
 	trials := tentative{}
-	for i := range s.pods {
-		if a, _ := s.selectMember(i, name, trials); a != nil {
-			f.Admits[i] = true
-			f.Capacity++
+	for i, pod := range s.pods {
+		h := s.hosts[i]
+		match, err := h.matches(s.ctx, pod, node.Node())
+		if err != nil {
+			s.failure = fwk.NewStatus(fwk.UnschedulableAndUnresolvable, fmt.Sprintf("node affinity for %s/%s: %v", pod.Namespace, pod.Name, err))
+			return f
+		}
+		if !match || !base.fits(h) {
 			continue
+		}
+		if free.fits(h) {
+			if a, _ := s.selectMember(i, name, trials); a != nil {
+				free.consume(h)
+				f.Admits[i] = true
+				f.Capacity++
+				continue
+			}
 		}
 		if f.Capacity > 0 {
 			a, _ := s.selectMember(i, name, tentative{})
@@ -88,8 +104,15 @@ func (s *jointSearch) capacity(name string) topology.DomainFit {
 }
 
 func (s *jointSearch) verify(name string, indices []int) bool {
+	// Admits already checked static constraints. Recompute joint usage for
+	// this exact subset, which may differ from the greedy capacity probe.
+	free := availableHost(s.constraints.nodes[name])
 	trials := tentative{}
 	for _, i := range slices.Sorted(slices.Values(indices)) {
+		if !free.fits(s.hosts[i]) {
+			return false
+		}
+		free.consume(s.hosts[i])
 		if a, _ := s.selectMember(i, name, trials); a == nil {
 			return false
 		}
@@ -146,6 +169,7 @@ func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycle
 		}
 		r.removed = removed
 		search.requests = append(search.requests, r)
+		search.hosts = append(search.hosts, newHostRequest(pod))
 	}
 	result := new(fwk.GeneratePlacementsResult)
 	var verified *jointPlan
