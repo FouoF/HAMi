@@ -21,8 +21,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	fwk "k8s.io/kube-scheduler/framework"
 
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -77,4 +80,62 @@ func TestJointPlacements(t *testing.T) {
 	result, st = p.GeneratePlacements(t.Context(), state, g, parent)
 	require.Nil(t, st)
 	require.Empty(t, result.Placements)
+}
+
+func TestHeterogeneousSuperPodPlacement(t *testing.T) {
+	p, small := setupNvidia(t)
+	small.Annotations = map[string]string{util.NodeSchedulerPolicyAnnotationKey: string(util.NodeSchedulerPolicySuperpod)}
+	small.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("4096")}
+	large := small.DeepCopy()
+	large.UID = "large"
+	large.Spec.Containers[0].Resources.Limits["nvidia.com/gpumem"] = resource.MustParse("8192")
+
+	const gpu = nvidia.NvidiaGPUDevice
+	parent := &fwk.Placement{}
+	add := func(name, domain string, memory int64) {
+		n := testNode{name: name, labels: map[string]string{util.SuperPodIDLabel: domain}}
+		card := device.DeviceInfo{ID: "GPU-" + name, Type: "NVIDIA-A100", DeviceVendor: gpu, Count: 1, Devcore: 100, Devmem: memory, Health: true, Mode: "hami-core"}
+		p.allocations.SetInventory(&device.NodeInfo{ID: name, Node: n.Node(), Devices: map[string][]device.DeviceInfo{gpu: {card}}})
+		parent.Nodes = append(parent.Nodes, n)
+	}
+	// Both domains have 12 GiB. Neither can host both members together.
+	// In the second domain both members compete for the same card.
+	add("a", "fragmented", 6144)
+	add("b", "fragmented", 6144)
+	add("c", "contended", 10240)
+	add("d", "contended", 2048)
+	g := group{pods: []*corev1.Pod{small, large}}
+	state := groupState{scopes: map[*fwk.Placement]*placement{}}
+	result, st := p.GeneratePlacements(t.Context(), state, g, parent)
+	require.Nil(t, st)
+	require.Empty(t, result.Placements)
+
+	add("e", "feasible", 8192)
+	add("f", "feasible", 4096)
+	state = groupState{scopes: map[*fwk.Placement]*placement{}}
+	result, st = p.GeneratePlacements(t.Context(), state, g, parent)
+	require.Nil(t, st)
+	require.Len(t, result.Placements, 1)
+	pl := result.Placements[0]
+	require.Len(t, pl.Nodes, 2)
+	nodes := make(map[string]fwk.NodeInfo)
+	for _, node := range pl.Nodes {
+		require.Equal(t, "feasible", node.Node().Labels[util.SuperPodIDLabel])
+		nodes[node.Node().Name] = node
+	}
+	for i, name := range []string{"f", "e"} {
+		pod := g.pods[i]
+		cycle := &cycle{placement: state.PlacementState(pl)}
+		target, err := placementTarget(cycle, pod.UID)
+		require.NoError(t, err)
+		require.NotNil(t, target)
+		require.Equal(t, name, target.node)
+		require.Equal(t, "GPU-"+name, target.devices[gpu][0][0].UUID)
+		require.Contains(t, nodes, name)
+		_, st = p.PreFilter(t.Context(), cycle, pod, pl.Nodes)
+		require.Nil(t, st)
+		require.Nil(t, p.Filter(t.Context(), cycle, pod, nodes[name]))
+		require.Nil(t, p.Reserve(t.Context(), cycle, pod, name))
+		require.Nil(t, p.allocations.Lookup(pod.UID))
+	}
 }

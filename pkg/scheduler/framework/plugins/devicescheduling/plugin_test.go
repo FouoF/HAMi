@@ -80,12 +80,13 @@ func (c *cycle) Clone() fwk.CycleState {
 
 type testNode struct {
 	fwk.NodeInfo
-	name string
-	pods []fwk.PodInfo
+	name   string
+	labels map[string]string
+	pods   []fwk.PodInfo
 }
 
 func (n testNode) Node() *corev1.Node {
-	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name}}
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name, Labels: n.labels}}
 }
 func (n testNode) GetPods() []fwk.PodInfo { return n.pods }
 
