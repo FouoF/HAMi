@@ -172,9 +172,7 @@ spec:
             {{- if .Values.scheduler.framework.podGroupPlacement }}
             - --feature-gates=GenericWorkload=true,TopologyAwareWorkloadScheduling=true
             {{- end }}
-            {{- with .Values.scheduler.framework.topologyTierLabels }}
-            - --topology-tier-labels={{ . }}
-            {{- end }}
+            {{- include "hami-vgpu.scheduler.topologyFlags" . | nindent 12 }}
             - --device-preemption={{ .Values.scheduler.preemption.enabled }}
             - --device-plugin-namespace={{ include "hami-vgpu.namespace" . }}
             - --device-plugin-service-account={{ include "hami-vgpu.device-plugin" . }}
@@ -226,9 +224,7 @@ spec:
             - --gpu-scheduler-policy={{ .Values.scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy }}
             - --node-affinity-score-weight={{ .Values.scheduler.defaultSchedulerPolicy.nodeAffinityScoreWeight | default 0 }}
             - --taint-toleration-score-weight={{ .Values.scheduler.defaultSchedulerPolicy.taintTolerationScoreWeight | default 0 }}
-            - "--topology-tier-labels={{ .Values.scheduler.topology.tierLabels }}"
-            - --topology-mode={{ .Values.scheduler.topology.mode }}
-            - --topology-score-weight={{ .Values.scheduler.topology.scoreWeight }}
+            {{- include "hami-vgpu.scheduler.topologyFlags" . | nindent 12 }}
             - --force-overwrite-default-scheduler={{ .Values.scheduler.forceOverwriteDefaultScheduler}}
             - --device-config-file=/device-config.yaml
             - --leader-elect={{ .Values.scheduler.leaderElect }}

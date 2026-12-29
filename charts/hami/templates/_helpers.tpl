@@ -566,6 +566,9 @@ is not hcu. Any other explicit value is kept.
     {{- fail (printf "scheduler.preemption.enabled requires kube-scheduler 1.38 or later, got %s" $version) -}}
   {{- end -}}
 {{- end -}}
+{{- if and (eq .Values.scheduler.mode "framework") .Values.scheduler.framework.topologyTierLabels -}}
+  {{- fail "scheduler.framework.topologyTierLabels has moved to scheduler.topology.tierLabels" -}}
+{{- end -}}
 {{- if not (kindIs "map" .Values.scheduler.topology) -}}
   {{- fail "scheduler.topology must be an object with tierLabels, mode, and scoreWeight" -}}
 {{- end -}}
@@ -578,4 +581,10 @@ is not hcu. Any other explicit value is kept.
 {{- if or (not $topologyWeightNumeric) (lt (float64 $topologyWeight) 0.0) -}}
   {{- fail (printf "scheduler.topology.scoreWeight must be a finite number greater than or equal to 0, got %v" $topologyWeight) -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "hami-vgpu.scheduler.topologyFlags" -}}
+- "--topology-tier-labels={{ .Values.scheduler.topology.tierLabels }}"
+- --topology-mode={{ .Values.scheduler.topology.mode }}
+- --topology-score-weight={{ .Values.scheduler.topology.scoreWeight }}
 {{- end -}}

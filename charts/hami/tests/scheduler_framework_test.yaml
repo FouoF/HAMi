@@ -24,6 +24,18 @@ tests:
           path: spec.template.spec.containers[0].command
           content: --device-preemption=false
         template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-tier-labels=
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-mode=soft
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-score-weight=20
+        template: scheduler/deployment.yaml
       - matchRegex:
           path: data["config.yaml"]
           pattern: 'HAMiDeviceScheduling'
@@ -56,3 +68,31 @@ tests:
           path: spec.template.spec.containers[0].command
           content: --device-preemption=true
         template: scheduler/deployment.yaml
+  - it: passes shared topology settings to native PodGroup placement
+    set:
+      scheduler.mode: framework
+      scheduler.framework.podGroupPlacement: true
+      scheduler.topology.tierLabels: hami.io/rackid,hami.io/superpodid
+      scheduler.topology.mode: hard
+      scheduler.topology.scoreWeight: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-tier-labels=hami.io/rackid,hami.io/superpodid
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-mode=hard
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --topology-score-weight=0
+        template: scheduler/deployment.yaml
+  - it: reports the new location of the former Framework tier labels
+    set:
+      scheduler.mode: framework
+      scheduler.framework.topologyTierLabels: hami.io/rackid
+    asserts:
+      - failedTemplate:
+          errorPattern: scheduler.framework.topologyTierLabels has moved to scheduler.topology.tierLabels
+        template: validate-values.yaml

@@ -68,8 +68,6 @@ scheduler:
     scoreWeight: 1
     # -- Enable native PodGroup placement. Requires GenericWorkload and TopologyAwareWorkloadScheduling on the control plane.
     podGroupPlacement: false
-    # -- Comma-separated node labels from the smallest to the largest topology domain.
-    topologyTierLabels: ""
     # -- Additional arguments for the bundled Framework scheduler.
     extraArgs: []
   # -- Node to run the scheduler Pod on, bypassing scheduling, for example when HAMi replaces the default scheduler. Empty lets Kubernetes place it;
@@ -99,7 +97,7 @@ scheduler:
   topology:
     # -- Comma-separated node label keys that describe the interconnect hierarchy, from the smallest domain to the largest, for example `hami.io/rackid,hami.io/superpodid`.
     # `key=N` pins an explicit tier level; every entry must use the same style. Only node labels are accepted. Empty, the default, disables the topology model.
-    # Passed as `--topology-tier-labels`. Pods still opt in with topology annotations.
+    # Passed as `--topology-tier-labels` in both scheduler modes. Framework requires `scheduler.framework.podGroupPlacement` for topology-aware PodGroups.
     tierLabels: ""
     # -- Default mode for Pods that opt into topology-aware scheduling without naming one: `hard` rejects nodes outside the allowed tier, `soft` only ranks closer nodes higher.
     # The `hami.io/topology-mode` Pod annotation overrides it. Passed as `--topology-mode`.
