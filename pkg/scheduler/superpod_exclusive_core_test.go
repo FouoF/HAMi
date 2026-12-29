@@ -43,7 +43,7 @@ func TestCountFittingPodsFollowsNvidiaCoreRules(t *testing.T) {
 		requests, err := device.Resourcereqs(pod)
 		assert.NilError(t, err)
 		gpu := node.Devices.DeviceLists[0].Device
-		fit, _, _ := device.GetDevices()[nvidia.NvidiaGPUDevice].Fit([]*device.DeviceUsage{gpu}, requests[0][nvidia.NvidiaGPUDevice], pod, node.NodeInfo, &device.PodDevices{})
+		fit, _, _ := device.GetDevices()[nvidia.NvidiaGPUDevice].Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), []*device.DeviceUsage{gpu}, requests[0][nvidia.NvidiaGPUDevice])
 		return (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64), fit
 	}
 

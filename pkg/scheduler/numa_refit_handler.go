@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,9 +31,9 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/metrics"
-	"github.com/Project-HAMi/HAMi/pkg/util"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/refit"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
 
@@ -71,9 +70,6 @@ var patchPodAnnotations = func(ctx context.Context, pod *corev1.Pod, annotations
 	return err
 }
 
-// maxAllowedDeviceUUIDs bounds the allowed set a refit request may carry.
-const maxAllowedDeviceUUIDs = 512
-
 // refitGetTimeout and refitPatchTimeout bound the live pod fetch and annotation
 // patch. Together they fit within the device plugin's 2-second refit budget
 // (numaRefitTimeout) so an unreachable or slow API server cannot hold the
@@ -101,27 +97,12 @@ const (
 // Authorization header, see routes.NumaRefit); it must belong to the
 // device-plugin pod running on req.NodeName, see issue #2878.
 func (s *Scheduler) RefitNumaAllocation(ctx context.Context, req device.NumaRefitRequest, token string) device.NumaRefitResponse {
-	if err := s.authenticateRefitCaller(ctx, token, req.NodeName); err != nil {
+	if err := refit.Authenticate(ctx, client.GetClient(), s.podLister, token, req.NodeName); err != nil {
 		return numaRefitFailure(nil, "refit request failed caller authentication: %v", err)
 	}
-	if req.PodUID == "" || req.PodNamespace == "" || req.PodName == "" || req.NodeName == "" {
-		return numaRefitFailure(nil, "incomplete refit request: pod UID, namespace, name, and node are required")
-	}
-	if len(req.AllowedDeviceUUIDs) == 0 {
-		return numaRefitFailure(nil, "refit request carries an empty allowed device set")
-	}
-	if len(req.AllowedDeviceUUIDs) > maxAllowedDeviceUUIDs {
-		return numaRefitFailure(nil, "refit request carries %d allowed devices, limit is %d", len(req.AllowedDeviceUUIDs), maxAllowedDeviceUUIDs)
-	}
-	_, ok := device.GetDevices()[req.DeviceType]
-	if !ok {
-		return numaRefitFailure(nil, "unknown device type %q", req.DeviceType)
-	}
-	// HAMi's type matching is substring based, so a refit for one type could
-	// restrict sibling types whose names contain it. Only the NVIDIA plugin
-	// sends refits today; widening this needs exact type identity first.
-	if req.DeviceType != nvidia.NvidiaGPUDevice {
-		return numaRefitFailure(nil, "device type %q is not supported by the NUMA refit yet", req.DeviceType)
+
+	if err := refit.Validate(req); err != nil {
+		return numaRefitFailure(nil, "%v", err)
 	}
 
 	// Outcomes from here on are counted in the allocation metrics under the
@@ -160,179 +141,46 @@ func (s *Scheduler) RefitNumaAllocation(ctx context.Context, req device.NumaRefi
 	}
 	pod = livePod
 
-	name, ok := containerNameAt(pod, req.ContainerIndex)
-	if !ok {
-		return refuse(pod, metrics.FailureReasonIdentity, "container index %d is outside the pod's containers", req.ContainerIndex)
-	}
-	if req.ContainerName != "" && name != req.ContainerName {
-		return refuse(pod, metrics.FailureReasonIdentity, "container index %d is %q, not %q", req.ContainerIndex, name, req.ContainerName)
-	}
-
-	// Per-container state comes from the annotations: podManager stores
-	// init-collapsed aggregates whose entries do not map to container
-	// positions. The refit only applies while this container's allocation is
-	// still pending: a blank to-allocate entry means Allocate consumed it.
-	toAllocate, err := device.DecodePodDevices(device.InRequestDevices, pod.Annotations)
-	if err != nil {
-		return refuse(pod, metrics.FailureReasonInternal, "cannot decode pending allocation annotation: %v", err)
-	}
-	allocated, err := device.DecodePodDevices(device.SupportDevices, pod.Annotations)
-	if err != nil {
-		return refuse(pod, metrics.FailureReasonInternal, "cannot decode allocated annotation: %v", err)
-	}
-	pendingSingle := toAllocate[req.DeviceType]
-	allocatedSingle := allocated[req.DeviceType]
-	if req.ContainerIndex < 0 || req.ContainerIndex >= len(pendingSingle) || len(pendingSingle[req.ContainerIndex]) == 0 {
-		return refuse(pod, metrics.FailureReasonLookup, "container %d has no pending %s allocation to refit", req.ContainerIndex, req.DeviceType)
-	}
-	if req.ContainerIndex >= len(allocatedSingle) || len(allocatedSingle[req.ContainerIndex]) == 0 {
-		return refuse(pod, metrics.FailureReasonLookup, "container %d has no recorded %s allocation", req.ContainerIndex, req.DeviceType)
-	}
-	current := allocatedSingle[req.ContainerIndex]
-
-	// req.ContainerIndex is the position in the annotation as written, which
-	// the patch below and the refit-write record keep. An annotation written
-	// before v2.9.0 has no init container slots, so the accounting checks use
-	// an aligned copy and the target's position in it.
-	aligned := allocated.DeepCopy()
-	device.AlignLegacyInitSlots(pod, aligned)
-	alignedIndex := req.ContainerIndex + len(aligned[req.DeviceType]) - len(allocatedSingle)
-
-	allowed := make(map[string]struct{}, len(req.AllowedDeviceUUIDs))
-	for _, id := range req.AllowedDeviceUUIDs {
-		allowed[id] = struct{}{}
-	}
-	alreadyAllowed := true
-	for _, d := range current {
-		if _, ok := allowed[d.UUID]; !ok {
-			alreadyAllowed = false
-			break
+	quota := s.quotaManager.TrialUsage()
+	quota.Exclude(pod)
+	plan := refit.Build(req, pod, pi, quota, func() (*allocator.NodeUsage, error) {
+		nodeNames := []string{req.NodeName}
+		podsInfo := append(s.podManager.ListPodsInfoForNodes(&nodeNames), s.reservedFrom(pod, nil)...)
+		if req.Strict {
+			// Strict refits fail the pod, so account for devices planned for
+			// nominated pods the same way Filter does. Best-effort refits keep
+			// kubelet's own selection on failure and must not leave accounting
+			// on a different device from the one the container uses.
+			podsInfo = append(podsInfo, s.nominatedReservations(pod)...)
 		}
-	}
-	if alreadyAllowed {
-		// Nothing moves, so this is not counted as a refit allocation.
-		return device.NumaRefitResponse{Succeeded: true, ContainerDevices: device.EncodeContainerDevices(current)}
-	}
-	// A fit request carries one memory/core amount for all requested
-	// devices, so a reservation with differing per-device amounts (possible
-	// with percentage requests on mixed GPUs) cannot be re-fit faithfully:
-	// replaying current[0] would rewrite the other devices' accounting.
-	for _, d := range current[1:] {
-		if d.Usedmem != current[0].Usedmem || d.Usedcores != current[0].Usedcores {
-			return refuse(pod, metrics.FailureReasonNoFit, "container %d reserves differing amounts per device; the refit does not support heterogeneous reservations", req.ContainerIndex)
+
+		nodeUsageMap, _, failedNodes, err := s.nodesUsageFrom(&nodeNames, pod, podsInfo, nil)
+		if err != nil {
+			return nil, fmt.Errorf("cannot compute node usage: %v", err)
 		}
-	}
-
-	nodeNames := []string{req.NodeName}
-	podsInfo := append(s.podManager.ListPodsInfoForNodes(&nodeNames), s.reservedFrom(pod, nil)...)
-	if req.Strict {
-		// Strict refits fail the pod, so account for devices planned for
-		// nominated pods the same way Filter does. Best-effort refits keep
-		// kubelet's own selection on failure and must not leave accounting
-		// on a different device from the one the container uses.
-		podsInfo = append(podsInfo, s.nominatedReservations(pod)...)
-	}
-
-	nodeUsageMap, _, failedNodes, err := s.nodesUsageFrom(&nodeNames, pod, podsInfo, nil)
-	if err != nil {
-		return refuse(pod, metrics.FailureReasonInternal, "cannot compute node usage: %v", err)
-	}
-	nodeUsage, ok := (*nodeUsageMap)[req.NodeName]
-	if !ok {
-		return refuse(pod, metrics.FailureReasonLookup, "node %s unavailable: %s", req.NodeName, failedNodes[req.NodeName])
-	}
-	for _, deviceList := range nodeUsage.Devices.DeviceLists {
-		if _, ok := allowed[deviceList.Device.ID]; ok && deviceList.Device.Mode == nvidia.MigMode {
-			return refuse(pod, metrics.FailureReasonNoFit, "allowed device %s is in MIG mode; the NUMA refit does not support MIG", deviceList.Device.ID)
+		nodeUsage, ok := (*nodeUsageMap)[req.NodeName]
+		if !ok {
+			return nil, fmt.Errorf("node %s unavailable: %s", req.NodeName, failedNodes[req.NodeName])
 		}
-	}
-	// The snapshot contains this pod's phase-collapsed reservation. Prepare
-	// each allowed candidate so adding the moved container produces the same
-	// effective usage as normal scheduling (for example max(init, app), not
-	// init+app, for a non-sidecar init container).
-	preparePhaseAwareRefitUsage(nodeUsage, pod, pi.Devices, aligned, req.DeviceType, alignedIndex, current[0].Usedmem, current[0].Usedcores, allowed)
 
-	weights, err := util.GetDeviceScoringWeightsByPod(pod)
-	if err != nil {
-		return refuse(pod, metrics.FailureReasonInternal, "invalid device scoring weights: %v", err)
+		return nodeUsage, nil
+	})
+	if plan.Err != nil {
+		return refuse(pod, plan.Reason, "%v", plan.Err)
 	}
-
-	// Seed the fit with the pod's aligned container layout (clearing only the
-	// container being refitted) so exclusivity, custom filter rules, and
-	// FitPodQuota all observe the real init/sidecar/app container positions,
-	// and release the pod's quota usage so the namespace quota check does not
-	// count the pod against itself.
-	devinput := aligned.DeepCopy()
-	devinput[req.DeviceType][alignedIndex] = nil
-	seeded := len(devinput[req.DeviceType])
-	s.quotaManager.RmUsage(pod, pi.Devices)
-	failWithQuotaRestore := func(reason metrics.SchedulerFailureReason, format string, args ...any) device.NumaRefitResponse {
-		s.quotaManager.AddUsage(pod, pi.Devices)
-		return refuse(pod, reason, format, args...)
+	if plan.Annotations == nil {
+		return device.NumaRefitResponse{Succeeded: true, ContainerDevices: device.EncodeContainerDevices(plan.After)}
 	}
-
-	// Preserve the reservation's accounted amounts; only the device moves.
-	requests := device.ContainerDeviceRequests{req.DeviceType: {
-		Nums:     int64(len(current)),
-		Type:     req.DeviceType,
-		Memreq:   current[0].Usedmem,
-		Coresreq: current[0].Usedcores,
-	}}
-	releaseContainerSlot := device.WithQuotaContainerSlot(pod, alignedIndex)
-	defer releaseContainerSlot()
-	fit, reason := fitInRestrictedDevices(nodeUsage, requests, req.DeviceType, req.AllowedDeviceUUIDs, pod, nodeUsage.NodeInfo, &devinput, weights)
-	releaseContainerSlot()
-	if !fit {
-		return failWithQuotaRestore(metrics.FailureReasonNoFit, "no allowed device fits: %s", reason)
-	}
-	selected := devinput[req.DeviceType]
-	if len(selected) != seeded+1 || len(selected[seeded]) != len(current) {
-		return failWithQuotaRestore(metrics.FailureReasonInternal, "restricted fit selected %d container sets, want %d with %d devices", len(selected), seeded+1, len(current))
-	}
-	newDevices := selected[seeded]
-
-	// Defense-in-depth: validate the selected devices at the container
-	// positions of the aligned layout before changing annotations or cached
-	// accounting (covering backends or test schedulers not using FitPodQuota).
-	refitted := append(device.PodSingleDevice{}, aligned[req.DeviceType]...)
-	refitted[alignedIndex] = newDevices
-	hypothetical := make(device.PodDevices, len(aligned))
-	maps.Copy(hypothetical, aligned)
-	hypothetical[req.DeviceType] = refitted
-	var quotaMem, quotaCores int64
-	for _, ctrDevs := range device.CollapseInitContainerUsage(pod, hypothetical)[req.DeviceType] {
-		for _, d := range ctrDevs {
-			quotaMem += d.Usedmem
-			quotaCores += d.Usedcores
-		}
-	}
-	if !s.quotaManager.FitQuotaForPod(pod, quotaMem, quotaCores, req.DeviceType) {
-		return failWithQuotaRestore(metrics.FailureReasonNoFit, "refit would exceed the %s resource quota in namespace %s", req.DeviceType, pod.Namespace)
-	}
-
-	// Patch both annotations by replacing only this container's entry inside
-	// the current raw values: entries Allocate already consumed stay blank,
-	// the separator layout survives byte for byte, and a scheduler restart
-	// rebuilds accounting onto the refitted device.
-	pendingValue, err := replaceContainerDeviceEntry(pod.Annotations[device.InRequestDevices[req.DeviceType]], req.ContainerIndex, newDevices)
-	if err != nil {
-		return failWithQuotaRestore(metrics.FailureReasonInternal, "cannot rewrite pending allocation annotation: %v", err)
-	}
-	allocatedValue, err := replaceContainerDeviceEntry(pod.Annotations[device.SupportDevices[req.DeviceType]], req.ContainerIndex, newDevices)
-	if err != nil {
-		return failWithQuotaRestore(metrics.FailureReasonInternal, "cannot rewrite allocated annotation: %v", err)
-	}
-	annotations := map[string]string{
-		device.InRequestDevices[req.DeviceType]: pendingValue,
-		device.SupportDevices[req.DeviceType]:   allocatedValue,
-	}
+	annotations, current, newDevices := plan.Annotations, plan.Before, plan.After
 	if err := patchPodAnnotations(ctx, pod, annotations); err != nil {
 		patchReason := metrics.FailureReasonAnnotationPatch
 		if apierrors.IsConflict(err) {
 			patchReason = metrics.FailureReasonConflict
 		}
-		return failWithQuotaRestore(patchReason, "cannot patch pod annotations: %v", err)
+		return refuse(pod, patchReason, "cannot patch pod annotations: %v", err)
 	}
+
+	s.quotaManager.RmUsage(pod, pi.Devices)
 
 	// Rebuild the in-memory reservation from the patched annotations exactly
 	// like the informer's add path does, so cached accounting and the
@@ -394,135 +242,6 @@ func (s *Scheduler) recordRefitWrite(uid k8stypes.UID, deviceType string, contai
 		s.refitWrites = make(map[k8stypes.UID]refitWrite)
 	}
 	s.refitWrites[uid] = refitWrite{deviceType: deviceType, containerIndex: containerIndex, replaced: containerDeviceIDs(replaced), at: time.Now()}
-}
-
-// replaceContainerDeviceEntry swaps one container's entry inside an encoded
-// pod-device annotation value, preserving every other byte, so blanked
-// entries and the separator layout survive the round trip unchanged.
-func replaceContainerDeviceEntry(annotation string, index int, devices device.ContainerDevices) (string, error) {
-	parts := strings.Split(annotation, device.OnePodMultiContainerSplitSymbol)
-	if index < 0 || index >= len(parts) || parts[index] == "" {
-		return "", fmt.Errorf("annotation has no container entry at index %d", index)
-	}
-	parts[index] = device.EncodeContainerDevices(devices)
-	return strings.Join(parts, device.OnePodMultiContainerSplitSymbol), nil
-}
-
-// containerNameAt returns the pod's container name at the PodDevices
-// position, counting init containers first.
-func containerNameAt(pod *corev1.Pod, index int) (string, bool) {
-	if index < 0 {
-		return "", false
-	}
-	if index < len(pod.Spec.InitContainers) {
-		return pod.Spec.InitContainers[index].Name, true
-	}
-	index -= len(pod.Spec.InitContainers)
-	if index < len(pod.Spec.Containers) {
-		return pod.Spec.Containers[index].Name, true
-	}
-	return "", false
-}
-
-// aggregateDeviceUsage returns one usage total per physical device.
-func aggregateDeviceUsage(single device.PodSingleDevice) map[string]device.ContainerDevice {
-	usage := make(map[string]device.ContainerDevice)
-	for _, containerDevices := range single {
-		for _, d := range containerDevices {
-			total := usage[d.UUID]
-			total.UUID = d.UUID
-			total.Type = d.Type
-			total.Usedmem += d.Usedmem
-			total.Usedcores += d.Usedcores
-			total.Slots += max(d.Slots, 1)
-			usage[d.UUID] = total
-		}
-	}
-	return usage
-}
-
-// effectiveUsageOnCandidate evaluates only one physical device. Init/app
-// collapsing is independent per UUID, so filtering the raw rows first avoids
-// copying and collapsing the pod's complete allocation for every candidate.
-func effectiveUsageOnCandidate(pod *corev1.Pod, withoutMoved device.PodSingleDevice, deviceType string, containerIndex int, movedMemory, movedCores int64, candidateID string) device.ContainerDevice {
-	candidateRows := make(device.PodSingleDevice, len(withoutMoved))
-	for index, containerDevices := range withoutMoved {
-		for _, d := range containerDevices {
-			if d.UUID == candidateID {
-				candidateRows[index] = append(candidateRows[index], d)
-			}
-		}
-	}
-	// Annotation rows are raw container/device allocations and do not encode
-	// collapsed Slots. This row therefore represents exactly the one slot that
-	// NVIDIA Fit/AddResourceUsage will add after the preload is installed.
-	candidateRows[containerIndex] = append(candidateRows[containerIndex], device.ContainerDevice{
-		UUID:      candidateID,
-		Type:      deviceType,
-		Usedmem:   movedMemory,
-		Usedcores: movedCores,
-	})
-	effective := device.CollapseInitContainerUsage(pod, device.PodDevices{deviceType: candidateRows})
-	return aggregateDeviceUsage(effective[deviceType])[candidateID]
-}
-
-// preparePhaseAwareRefitUsage replaces this pod's cached contribution with a
-// candidate-specific preload. The production refit currently accepts NVIDIA
-// only; Nvidia.Fit adds one raw slot plus the requested memory and cores. The
-// resulting per-device usage equals the pod's effective init/app usage on that
-// candidate. Computing the full hypothetical through the shared collapse
-// helpers also preserves native-sidecar ordering.
-func preparePhaseAwareRefitUsage(node *NodeUsage, pod *corev1.Pod, cached, raw device.PodDevices, deviceType string, containerIndex int, movedMemory, movedCores int64, allowed map[string]struct{}) {
-	for _, containerDevices := range cached[deviceType] {
-		releaseContainerUsage(node, deviceType, containerDevices)
-	}
-
-	withoutMoved := raw.DeepCopy()
-	withoutMoved[deviceType][containerIndex] = nil
-	withoutUsage := aggregateDeviceUsage(device.CollapseInitContainerUsage(pod, withoutMoved)[deviceType])
-
-	for _, deviceList := range node.Devices.DeviceLists {
-		candidate := deviceList.Device
-		if !deviceTypeMatches(candidate.Type, deviceType) {
-			continue
-		}
-		preload, exists := withoutUsage[candidate.ID]
-		_, candidateAllowed := allowed[candidate.ID]
-		if candidateAllowed {
-			withUsage := effectiveUsageOnCandidate(pod, withoutMoved[deviceType], deviceType, containerIndex, movedMemory, movedCores, candidate.ID)
-			preload = device.ContainerDevice{
-				UUID:      candidate.ID,
-				Type:      deviceType,
-				Usedmem:   max(withUsage.Usedmem-movedMemory, 0),
-				Usedcores: max(withUsage.Usedcores-movedCores, 0),
-				Slots:     max(withUsage.Slots-1, 0),
-			}
-			exists = preload.Usedmem > 0 || preload.Usedcores > 0 || preload.Slots > 0
-		}
-		if !exists {
-			continue
-		}
-		candidate.Used += preload.Slots
-		candidate.Usedmem += preload.Usedmem
-		candidate.Usedcores += preload.Usedcores
-	}
-}
-
-// releaseContainerUsage subtracts reserved usage from the node usage snapshot
-// in place. Raw entries have Slots=0 and count as one; collapsed entries may
-// represent several concurrent containers.
-func releaseContainerUsage(node *NodeUsage, deviceType string, reserved device.ContainerDevices) {
-	for _, r := range reserved {
-		for _, deviceList := range node.Devices.DeviceLists {
-			if !matchesDevice(deviceList.Device, deviceType, r.UUID) {
-				continue
-			}
-			deviceList.Device.Used = max(deviceList.Device.Used-max(r.Slots, 1), 0)
-			deviceList.Device.Usedmem = max(deviceList.Device.Usedmem-r.Usedmem, 0)
-			deviceList.Device.Usedcores = max(deviceList.Device.Usedcores-r.Usedcores, 0)
-			break
-		}
-	}
 }
 
 // containerDeviceIDs extracts the UUIDs from a list of container devices.

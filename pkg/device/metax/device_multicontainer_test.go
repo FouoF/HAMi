@@ -49,7 +49,7 @@ func Test_Fit_MultiContainerPodSpreadsOverCards(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 1, Type: MetaxGPUDevice, Memreq: 1024, Coresreq: 10}
 	allocated := &device.PodDevices{}
 
-	fit1, tmp1, reason1 := dev.Fit(devices, req, pod, &device.NodeInfo{}, allocated)
+	fit1, tmp1, reason1 := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), devices, req)
 	assert.Equal(t, fit1, true, reason1)
 	first := tmp1[MetaxGPUDevice][0]
 	for _, du := range devices {
@@ -59,7 +59,7 @@ func Test_Fit_MultiContainerPodSpreadsOverCards(t *testing.T) {
 	}
 	(*allocated)[MetaxGPUDevice] = append((*allocated)[MetaxGPUDevice], tmp1[MetaxGPUDevice])
 
-	fit2, tmp2, reason2 := dev.Fit(devices, req, pod, &device.NodeInfo{}, allocated)
+	fit2, tmp2, reason2 := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), devices, req)
 	assert.Equal(t, fit2, true, reason2)
 	second := tmp2[MetaxGPUDevice][0]
 	assert.Assert(t, first.UUID != second.UUID, "both containers landed on %s", first.UUID)

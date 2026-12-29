@@ -30,7 +30,9 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/topology"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -271,9 +273,9 @@ func TestTopologyGangFeasibleNodes(t *testing.T) {
 // capacity match.
 func TestTopologyGangDomainCanAssignSearchesAfterRejectedFit(t *testing.T) {
 	nodes := []string{"node-a", "node-b"}
-	fits := map[string]topologyGangDomainFit{
-		"node-a": {admits: []bool{true, true, true}, capacity: 2},
-		"node-b": {admits: []bool{true, true, true}, capacity: 2},
+	fits := map[string]topology.DomainFit{
+		"node-a": {Admits: []bool{true, true, true}, Capacity: 2},
+		"node-b": {Admits: []bool{true, true, true}, Capacity: 2},
 	}
 	verify := func(nodeID string, members []int) bool {
 		if nodeID != "node-a" {
@@ -282,7 +284,7 @@ func TestTopologyGangDomainCanAssignSearchesAfterRejectedFit(t *testing.T) {
 		return !slices.Contains(members, 2)
 	}
 
-	assigned, ok := topologyGangDomainCanAssign(nodes, fits, "node-a", 3, verify)
+	assigned, ok := topology.Assign(nodes, fits, "node-a", 3, verify)
 	require.True(t, ok)
 	assert.Equal(t, []int{0, 1}, assigned["node-a"])
 	assert.Equal(t, []int{2}, assigned["node-b"])
@@ -295,9 +297,9 @@ func TestTopologyGangDomainCanAssignSearchesAfterRejectedFit(t *testing.T) {
 // other is a valid partition. The verified search must find it.
 func TestTopologyGangDomainCanAssignSearchesWhenCapacityIsTooLow(t *testing.T) {
 	nodes := []string{"node-a", "node-b"}
-	fits := map[string]topologyGangDomainFit{
-		"node-a": {admits: []bool{true, true, true, true, true}, capacity: 2},
-		"node-b": {admits: []bool{true, true, true, true, true}, capacity: 2},
+	fits := map[string]topology.DomainFit{
+		"node-a": {Admits: []bool{true, true, true, true, true}, Capacity: 2},
+		"node-b": {Admits: []bool{true, true, true, true, true}, Capacity: 2},
 	}
 	verify := func(_ string, members []int) bool {
 		used := 0
@@ -311,7 +313,7 @@ func TestTopologyGangDomainCanAssignSearchesWhenCapacityIsTooLow(t *testing.T) {
 		return used <= 100
 	}
 
-	assigned, ok := topologyGangDomainCanAssign(nodes, fits, "", 5, verify)
+	assigned, ok := topology.Assign(nodes, fits, "", 5, verify)
 	require.True(t, ok)
 	require.Len(t, assigned, 2)
 
@@ -345,25 +347,25 @@ func TestTopologyGangMemoizedVerifierCanonicalizesMemberOrder(t *testing.T) {
 // rejects the search before another device verification runs.
 func TestTopologyGangSearchBudgetSharedAndFailsClosed(t *testing.T) {
 	nodes := []string{"node-a"}
-	fits := map[string]topologyGangDomainFit{
-		"node-a": {admits: []bool{true, true}, capacity: 1},
+	fits := map[string]topology.DomainFit{
+		"node-a": {Admits: []bool{true, true}, Capacity: 1},
 	}
 	verifyCalls := 0
 	verify := func(_ string, _ []int) bool {
 		verifyCalls++
 		return false
 	}
-	budget := &topologyGangSearchBudget{attempts: maxTopologyGangSearchStates - 1}
+	budget := &topology.SearchBudget{Attempts: topology.MaxSearchStates - 1}
 
-	_, ok := topologyGangDomainCanAssignWithin(nodes, fits, "", 2, budget, verify)
+	_, ok := topology.AssignWithin(nodes, fits, "", 2, budget, verify)
 	require.False(t, ok)
 	assert.Equal(t, 1, verifyCalls)
-	assert.Equal(t, maxTopologyGangSearchStates, budget.attempts)
+	assert.Equal(t, topology.MaxSearchStates, budget.Attempts)
 
-	_, ok = topologyGangDomainCanAssignWithin(nodes, fits, "", 2, budget, verify)
+	_, ok = topology.AssignWithin(nodes, fits, "", 2, budget, verify)
 	require.False(t, ok)
 	assert.Equal(t, 1, verifyCalls, "an exhausted shared budget must fail closed before verification")
-	assert.Equal(t, maxTopologyGangSearchStates+1, budget.attempts)
+	assert.Equal(t, topology.MaxSearchStates+1, budget.Attempts)
 }
 
 // TestTopologyGangNeedsDistinctNodes checks that the capacity simulation knows
@@ -499,7 +501,7 @@ func (m *gangTestDevice) AddResourceUsage(_ *corev1.Pod, usage *device.DeviceUsa
 	return nil
 }
 
-func (m *gangTestDevice) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, _ *corev1.Pod, _ *device.NodeInfo, _ *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (m *gangTestDevice) Fit(_ *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
 	for _, usage := range devices {
 		if usage.Health && usage.Totalcore-usage.Usedcores >= request.Coresreq {
 			return true, map[string]device.ContainerDevices{
@@ -579,7 +581,7 @@ func TestTopologyGangFilterRejectsDuplicateAssignments(t *testing.T) {
 
 	nodes := make(map[string]*NodeUsage, 2)
 	for _, nodeName := range []string{"node0", "node1"} {
-		nodes[nodeName] = buildNodeUsage(&device.NodeInfo{
+		nodes[nodeName] = allocator.BuildNodeUsage(&device.NodeInfo{
 			ID:   nodeName,
 			Node: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
 			Devices: map[string][]device.DeviceInfo{
@@ -768,7 +770,7 @@ func TestTopologyGangSearchNodesIncludesNominatedReservations(t *testing.T) {
 
 	anchor := scheduler.GetNodes([]string{"gang-a"})["gang-a"]
 	require.NotNil(t, anchor)
-	candidates := map[string]*NodeUsage{"gang-a": buildNodeUsage(anchor, task)}
+	candidates := map[string]*NodeUsage{"gang-a": allocator.BuildNodeUsage(anchor, task)}
 	out := scheduler.topologyGangSearchNodes(&topologyPlan{view: scheduler.topologySnapshot()}, task, candidates, 1)
 
 	require.Contains(t, out, "gang-b")

@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -53,12 +52,13 @@ import (
 	extenderv1 "k8s.io/kube-scheduler/extender/v1"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/amd"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/googletpu"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/remotegpu"
 	metrics "github.com/Project-HAMi/HAMi/pkg/metrics"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/admission"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/tracing"
@@ -92,6 +92,7 @@ type Scheduler struct {
 
 	kubeClient              kubernetes.Interface
 	informerFactory         informers.SharedInformerFactory
+	leaseFactory            informers.SharedInformerFactory
 	podLister               listerscorev1.PodLister
 	nodeLister              listerscorev1.NodeLister
 	namespaceLister         listerscorev1.NamespaceLister
@@ -803,7 +804,7 @@ func (s *Scheduler) onDelPod(obj any) {
 	// The flag, not the lister: pod events start before the reservation
 	// informer, and a deletion in between must not be lost.
 	if config.GPUReservations {
-		s.deletedOwners.add(pod.UID, time.Now())
+		s.deletedOwners.Add(pod.UID, time.Now())
 	}
 	// A pending gang sibling may never have entered podManager. Reconcile
 	// that case before taking allocLock, and skip the lock entirely when the
@@ -1532,6 +1533,7 @@ func (s *Scheduler) Start() error {
 
 	if config.LeaderElect {
 		leaseInformerFactory := informers.NewSharedInformerFactoryWithOptions(s.kubeClient, defaultResync, informers.WithNamespace(config.LeaderElectResourceNamespace))
+		s.leaseFactory = leaseInformerFactory
 		s.leaseLister = leaseInformerFactory.Coordination().V1().Leases().Lister()
 
 		leaseEventHandlerRegistration, err := leaseInformerFactory.Coordination().V1().Leases().Informer().AddEventHandler(s.leaderManager)
@@ -1790,101 +1792,7 @@ func (s *Scheduler) refreshCordonAnnotation(node *corev1.Node) {
 }
 
 func (s *Scheduler) updateSchedulerLabel() {
-	namespace, podName := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME")
-	if namespace == "" || podName == "" {
-		return
-	}
-	pods := s.podLister.Pods(namespace)
-	self, err := pods.Get(podName)
-	if err != nil {
-		klog.V(4).InfoS("Scheduler pod not available in cache", "pod", klog.KRef(namespace, podName), "err", err)
-		return
-	}
-	// A pod that is shutting down keeps running during its preStop sleep.
-	// Without leader election it still sees itself as leader, so it must not
-	// take the label back from its replacement.
-	if util.IsPodTerminating(self) {
-		return
-	}
-	const instanceLabel = "app.kubernetes.io/instance"
-	schedulerSelector := labels.Set{util.HAMiComponentLabel: util.HAMiComponentScheduler}.AsSelector()
-	instance := self.Labels[instanceLabel]
-	schedulerPods, err := pods.List(schedulerSelector)
-	if err != nil {
-		klog.ErrorS(err, "Failed to list hami scheduler pods from lister",
-			"namespace", os.Getenv("POD_NAMESPACE"),
-			"selector", schedulerSelector.String(),
-		)
-		return
-	}
-
-	// The scheduler Service sends webhook calls to the pod labeled leader.
-	// Label this pod first and only then demote the others, so the old leader
-	// keeps getting traffic until this one can take it. If the patch fails,
-	// leave the others alone and try again on the next round.
-	if self.Labels[util.HAMiRoleLabel] != util.HAMiRoleLabelValueLeader {
-		err := util.PatchPodLabels(
-			namespace,
-			podName,
-			map[string]string{util.HAMiRoleLabel: util.HAMiRoleLabelValueLeader},
-		)
-		if err != nil {
-			klog.ErrorS(err, "Failed to patch the leader label to hami scheduler pod",
-				"namespace", namespace,
-				"pod", podName,
-			)
-			return
-		}
-		klog.V(4).InfoS("Successfully patched leader label to hami scheduler pod",
-			"namespace", namespace,
-			"pod", podName,
-		)
-	}
-
-	// The Service only sends traffic to ready pods. Until this pod is ready,
-	// keep the old leader labeled so the webhook still has an endpoint.
-	if !isPodReady(self) {
-		klog.V(4).InfoS("Scheduler pod is not ready yet, keeping the other pods labeled",
-			"namespace", namespace,
-			"pod", podName,
-		)
-		return
-	}
-
-	for idx := range schedulerPods {
-		pod := schedulerPods[idx]
-		if pod.Name == podName || pod.Labels[instanceLabel] != instance {
-			continue
-		}
-		if pod.Labels[util.HAMiRoleLabel] == util.HAMiRoleLabelValueFollower {
-			continue
-		}
-		err := util.PatchPodLabels(
-			pod.Namespace,
-			pod.Name,
-			map[string]string{util.HAMiRoleLabel: util.HAMiRoleLabelValueFollower},
-		)
-		if err != nil {
-			klog.ErrorS(err, "Failed to patch leader label from pod",
-				"namespace", pod.Namespace,
-				"pod", pod.Name,
-			)
-		} else {
-			klog.V(4).InfoS("Successfully patched follower label to hami scheduler pod",
-				"namespace", pod.Namespace,
-				"pod", pod.Name,
-			)
-		}
-	}
-}
-
-func isPodReady(pod *corev1.Pod) bool {
-	for _, cond := range pod.Status.Conditions {
-		if cond.Type == corev1.PodReady {
-			return cond.Status == corev1.ConditionTrue
-		}
-	}
-	return false
+	admission.UpdateLeaderLabel(s.podLister)
 }
 
 // IsSynced returns true when the scheduler's internal node/device cache has
@@ -1931,66 +1839,6 @@ func (s *Scheduler) InspectAllNodesUsage() *map[string]*NodeUsage {
 	return &snapshot
 }
 
-// numaBindingRequested reports whether the pod requests numa-bind affinity.
-func numaBindingRequested(task *corev1.Pod) bool {
-	if task == nil {
-		return false
-	}
-	for _, key := range []string{nvidia.NumaBind, amd.AMDNumaBind} {
-		if enforce, err := strconv.ParseBool(task.Annotations[key]); err == nil && enforce {
-			return true
-		}
-	}
-	return false
-}
-
-// buildNodeUsage creates the mutable device-usage view used while scoring a task
-// against node. The source NodeInfo is treated as an immutable cache snapshot.
-func buildNodeUsage(node *device.NodeInfo, task *corev1.Pod) *NodeUsage {
-	userGPUPolicy := util.GetGPUSchedulerPolicyByPod(device.GPUSchedulerPolicy, task)
-	nodeUsage := &NodeUsage{
-		Node:     node.Node,
-		NodeInfo: node,
-		Devices: policy.DeviceUsageList{
-			Policy:      userGPUPolicy,
-			NumaBind:    numaBindingRequested(task),
-			DeviceLists: make([]*policy.DeviceListsScore, 0),
-		},
-	}
-	for vendor, vendorDevices := range node.Devices {
-		for _, d := range vendorDevices {
-			deviceVendor := d.DeviceVendor
-			if deviceVendor == "" {
-				deviceVendor = vendor
-			}
-			nodeUsage.Devices.DeviceLists = append(nodeUsage.Devices.DeviceLists, &policy.DeviceListsScore{
-				Score: 0,
-				Device: &device.DeviceUsage{
-					ID:           d.ID,
-					Index:        d.Index,
-					Used:         0,
-					Count:        d.Count,
-					Usedmem:      0,
-					Totalmem:     d.Devmem,
-					Totalcore:    d.Devcore,
-					Usedcores:    0,
-					MigProfiles:  d.MIGProfiles,
-					Mode:         d.Mode,
-					Type:         d.Type,
-					DeviceVendor: deviceVendor,
-					Numa:         d.Numa,
-					Health:       d.Health,
-					// PodInfos is left nil: every consumer ranges over it or
-					// appends to it, and this runs once per device per node on
-					// every Filter call.
-					CustomInfo: maps.Clone(d.CustomInfo),
-				},
-			})
-		}
-	}
-	return nodeUsage
-}
-
 func buildTransientNodeInfo(node *corev1.Node) (*device.NodeInfo, error) {
 	nodeInfo := &device.NodeInfo{
 		ID:      node.Name,
@@ -2019,21 +1867,6 @@ func nodeListLen(nodes *corev1.NodeList) int {
 	return len(nodes.Items)
 }
 
-func migAllocationUsage(allocation nvidia.MigAllocation) device.MigAllocation {
-	usage := device.MigAllocation{
-		Profile: allocation.Profile, Placement: allocation.Placement,
-		MigUUID:      allocation.MigUUID,
-		RuntimeReady: allocation.MigUUID != "" && allocation.GPUInstanceID != nil && allocation.ComputeInstanceID != nil,
-	}
-	if allocation.GPUInstanceID != nil {
-		usage.GPUInstanceID = *allocation.GPUInstanceID
-	}
-	if allocation.ComputeInstanceID != nil {
-		usage.ComputeInstanceID = *allocation.ComputeInstanceID
-	}
-	return usage
-}
-
 // getNodesUsage builds device-usage snapshots for the requested candidate nodes.
 // With nil candidates it builds a full snapshot of the scheduler's registered
 // node cache for the metrics overview.
@@ -2060,7 +1893,7 @@ func (s *Scheduler) nodesUsageFrom(nodes *[]string, task *corev1.Pod, podsInfo [
 			return &overallnodeMap, &overallnodeMap, failedNodes, err
 		}
 		for _, node := range allNodes {
-			overallnodeMap[node.ID] = buildNodeUsage(node, task)
+			overallnodeMap[node.ID] = allocator.BuildNodeUsage(node, task)
 		}
 	} else {
 		candidateNodes := s.GetNodes(*nodes)
@@ -2081,7 +1914,7 @@ func (s *Scheduler) nodesUsageFrom(nodes *[]string, task *corev1.Pod, podsInfo [
 				failedNodes[nodeID] = common.GenReason(map[string]int{common.NodeUsageUnavailable: 1}, 1)
 				continue
 			}
-			usage := buildNodeUsage(node, task)
+			usage := allocator.BuildNodeUsage(node, task)
 			overallnodeMap[node.ID] = usage
 			cachenodeMap[node.ID] = usage
 		}
@@ -2102,87 +1935,7 @@ func (s *Scheduler) nodesUsageFrom(nodes *[]string, task *corev1.Pod, podsInfo [
 			}
 			continue
 		}
-		allocationsByGPU := map[string][]nvidia.MigAllocation{}
-		if slotRaw, ok := p.Annotations[nvidia.MigAllocationsAnnotation]; ok {
-			if allocations, err := nvidia.DecodeMigAllocations(slotRaw); err == nil {
-				for _, allocation := range allocations {
-					allocationsByGPU[allocation.GPUUUID] = append(allocationsByGPU[allocation.GPUUUID], allocation)
-				}
-			}
-		}
-		for devType, podsingleds := range p.Devices {
-			for _, ctrdevs := range podsingleds {
-				for _, udevice := range ctrdevs {
-					matched := false
-					for _, d := range node.Devices.DeviceLists {
-						deviceID := udevice.UUID
-						if matchesDevice(d.Device, devType, deviceID) {
-							matched = true
-							// Raw entries carry no slot count; clamp to at least one.
-							slots := max(udevice.Slots, 1)
-							d.Device.Used += slots
-							d.Device.Usedmem += udevice.Usedmem
-							if accounting, ok := device.GetDevices()[udevice.Type].(device.CoreMaskAccounting); ok {
-								d.Device.Usedcores = accounting.AccumulateCores(d.Device.Usedcores, udevice.Usedcores)
-							} else {
-								d.Device.Usedcores += udevice.Usedcores
-							}
-							d.Device.PodInfos = append(d.Device.PodInfos, p)
-
-							if allocations := allocationsByGPU[udevice.UUID]; devType == nvidia.NvidiaGPUDevice && len(allocations) > 0 {
-								if strings.Compare(d.Device.Mode, "hami-core") == 0 {
-									klog.Errorf("found a mig task running on a hami-core GPU\n")
-									d.Device.Health = false
-									continue
-								}
-								allocation := allocations[0]
-								allocationsByGPU[udevice.UUID] = allocations[1:]
-								d.Device.MigAllocationsInUse = append(d.Device.MigAllocationsInUse, migAllocationUsage(allocation))
-								continue
-							}
-							if d.Device.Mode == nvidia.MigMode {
-								klog.ErrorS(nil, "MIG Pod lacks a matching profile/placement reservation", "pod", klog.KRef(p.Namespace, p.Name), "gpuUUID", udevice.UUID)
-								d.Device.Health = false
-							}
-						}
-					}
-					if !matched {
-						klog.ErrorS(nil, "pod allocated unknown or stale device resources", "pod", klog.KRef(p.Namespace, p.Name), "nodeID", p.NodeID, "gpuUUID", udevice.UUID)
-					}
-				}
-			}
-		}
-		for gpuUUID, allocations := range allocationsByGPU {
-			if len(allocations) == 0 {
-				continue
-			}
-			matched := false
-			for _, d := range node.Devices.DeviceLists {
-				if !matchesDevice(d.Device, nvidia.NvidiaGPUDevice, gpuUUID) {
-					continue
-				}
-				matched = true
-				if d.Device.Mode != nvidia.MigMode {
-					klog.ErrorS(nil, "unconsumed MIG reservations reference a non-MIG device", "pod", klog.KRef(p.Namespace, p.Name), "gpuUUID", gpuUUID, "reservations", len(allocations))
-					d.Device.Health = false
-					break
-				}
-				for _, allocation := range allocations {
-					d.Device.MigAllocationsInUse = append(d.Device.MigAllocationsInUse, migAllocationUsage(allocation))
-				}
-				klog.InfoS("restored MIG reservations missing from cached Pod devices", "pod", klog.KRef(p.Namespace, p.Name), "gpuUUID", gpuUUID, "reservations", len(allocations))
-				break
-			}
-			if !matched {
-				klog.ErrorS(nil, "unconsumed MIG reservations reference an unknown device", "pod", klog.KRef(p.Namespace, p.Name), "gpuUUID", gpuUUID, "reservations", len(allocations))
-				for _, d := range node.Devices.DeviceLists {
-					if d.Device.DeviceVendor == nvidia.NvidiaGPUDevice && d.Device.Mode == nvidia.MigMode {
-						d.Device.Health = false
-					}
-				}
-			}
-		}
-		klog.V(5).Infof("usage: pod %v assigned %v %v", p.Name, p.NodeID, p.Devices)
+		node.AddPod(p)
 	}
 	return &cachenodeMap, &overallnodeMap, failedNodes, nil
 }
@@ -2209,7 +1962,7 @@ func (s *Scheduler) getSimulationNodesUsage(nodes *corev1.NodeList, task *corev1
 			failedNodes[node.Name] = err.Error()
 			continue
 		}
-		candidateNodes[node.Name] = buildNodeUsage(nodeInfo, task)
+		candidateNodes[node.Name] = allocator.BuildNodeUsage(nodeInfo, task)
 	}
 	klog.V(3).InfoS("Built simulation node usage",
 		"pod", klog.KObj(task),
@@ -2850,4 +2603,18 @@ func genSuccessMsg(totalNodes int, target string, nodes []*policy.NodeScore) str
 	}
 	score := strings.Join(scores, ",")
 	return fmt.Sprintf(successMsg, target, totalNodes-len(nodes), len(nodes), score)
+}
+
+func (s *Scheduler) InspectPods() []*device.PodInfo { return s.podManager.ListPodsInfo() }
+func (s *Scheduler) IsLeader() bool                 { return s.leaderManager == nil || s.leaderManager.IsLeader() }
+
+// WaitForInformers is called by the command after Start returns and Stop
+// closes the stop channel. Stop itself may run concurrently with Start.
+func (s *Scheduler) WaitForInformers() {
+	if s.informerFactory != nil {
+		s.informerFactory.Shutdown()
+	}
+	if s.leaseFactory != nil {
+		s.leaseFactory.Shutdown()
+	}
 }

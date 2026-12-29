@@ -61,6 +61,17 @@ podSecurityPolicy:
   enabled: false
 
 scheduler:
+  # -- Choose `extender` for the existing HTTP scheduler or `framework` to run the bundled Kubernetes 1.38 scheduler with the HAMi plugin.
+  mode: extender
+  framework:
+    # -- Weight of HAMi device scoring alongside the other scheduler plugins.
+    scoreWeight: 1
+    # -- Enable native PodGroup placement. Requires GenericWorkload and TopologyAwareWorkloadScheduling on the control plane.
+    podGroupPlacement: false
+    # -- Comma-separated node labels from the smallest to the largest topology domain.
+    topologyTierLabels: ""
+    # -- Additional arguments for the bundled Framework scheduler.
+    extraArgs: []
   # -- Node to run the scheduler Pod on, bypassing scheduling, for example when HAMi replaces the default scheduler. Empty lets Kubernetes place it;
   # `scheduler.nodeSelector` can also be set.
   nodeName: ""

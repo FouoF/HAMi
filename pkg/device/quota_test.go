@@ -80,7 +80,7 @@ func (m *MockDevices) AddResourceUsage(pod *corev1.Pod, n *DeviceUsage, ctr *Con
 	return nil
 }
 
-func (m *MockDevices) Fit(devices []*DeviceUsage, request ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *NodeInfo, allocated *PodDevices) (bool, map[string]ContainerDevices, string) {
+func (m *MockDevices) Fit(_ *SchedulingContext, devices []*DeviceUsage, request ContainerDeviceRequest) (bool, map[string]ContainerDevices, string) {
 	return true, nil, ""
 }
 

@@ -90,7 +90,7 @@ func TestDevices_Fit_ResourceQuotaWholeCardRequest(t *testing.T) {
 			originalCard := *card
 			before := qm.GetResourceQuota()
 			allocated := device.PodDevices{}
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{card}, request, pod, &device.NodeInfo{}, &allocated)
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), []*device.DeviceUsage{card}, request)
 			assert.Equal(t, fit, remaining == 8192)
 			if remaining < 8192 {
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)
@@ -142,7 +142,7 @@ func TestDevices_Fit_ResourceQuotaMemoryRequests(t *testing.T) {
 				request.MemPercentagereq = tt.percent
 			}
 			before := qm.GetResourceQuota()
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{hygonQuotaCard("hcu-0", 8192, 0)}, request, pod, nil, nil)
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{hygonQuotaCard("hcu-0", 8192, 0)}, request)
 			assert.Equal(t, fit, tt.wantFit)
 			if tt.wantFit {
 				assert.Equal(t, reason, "")
@@ -174,9 +174,9 @@ func TestDevices_Fit_ResourceQuotaCandidateFallback(t *testing.T) {
 			addHygonTestQuota(t, qm, pod.Namespace, tt.limit, 100)
 			cards := []*device.DeviceUsage{hygonQuotaCard("small", 4096, 0), hygonQuotaCard("large", 8192, 1)}
 			before := qm.GetResourceQuota()
-			fit, got, reason := dev.Fit(cards, device.ContainerDeviceRequest{
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), cards, device.ContainerDeviceRequest{
 				Nums: tt.count, Type: HygonHCUDevice, MemPercentagereq: 100,
-			}, pod, nil, nil)
+			})
 			assert.Equal(t, fit, tt.wantFit)
 			var ids []string
 			var memory int64

@@ -284,7 +284,7 @@ func TestENPUFitBackendIsolation(t *testing.T) {
 			if tc.separateDIE {
 				usages = append([]*device.DeviceUsage{enpuTestUsage("free", nil)}, usages...)
 			}
-			fit, allocation, reason := dev.Fit(usages, enpuTestRequest(tc.incomingMode), incoming, enpuTestNode(true, true), nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(incoming, enpuTestNode(true, true), nil), usages, enpuTestRequest(tc.incomingMode))
 			if fit != tc.wantFit {
 				t.Fatalf("Fit = %v, want %v; reason = %s", fit, tc.wantFit, reason)
 			}
@@ -318,7 +318,7 @@ func TestENPUFitPolicyChangeAndLegacyPolicy(t *testing.T) {
 			if _, err := dev.MutateAdmission(&incoming.Spec.Containers[0], incoming); err != nil {
 				t.Fatal(err)
 			}
-			fit, _, reason := dev.Fit([]*device.DeviceUsage{enpuTestUsage("occupied", existing)}, enpuTestRequest(VNPUModeENPU), incoming, enpuTestNode(false, true), nil)
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(incoming, enpuTestNode(false, true), nil), []*device.DeviceUsage{enpuTestUsage("occupied", existing)}, enpuTestRequest(VNPUModeENPU))
 			if fit != tc.wantFit {
 				t.Fatalf("Fit = %v, want %v; reason = %s", fit, tc.wantFit, reason)
 			}
@@ -360,7 +360,7 @@ func TestENPUNodeOverridesAndDefaultCoreAccounting(t *testing.T) {
 			dev.vnpuMode = tc.globalMode
 			pod := enpuTestPod(tc.mode, "")
 			request := enpuTestRequest("")
-			fit, allocation, reason := dev.Fit([]*device.DeviceUsage{enpuTestUsage("free", nil)}, request, pod, tc.node, nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(pod, tc.node, nil), []*device.DeviceUsage{enpuTestUsage("free", nil)}, request)
 			if fit != tc.wantFit {
 				t.Fatalf("Fit = %v, want %v; reason = %s", fit, tc.wantFit, reason)
 			}
@@ -409,7 +409,7 @@ func TestENPUFitIgnoresMissingPodInfo(t *testing.T) {
 			existing := enpuTestPod(tc.existingMode, tc.existingPolicy)
 			usage := enpuTestUsage("occupied", existing)
 			usage.PodInfos = []*device.PodInfo{nil, {}, {Pod: existing}, nil, {}}
-			fit, allocation, reason := dev.Fit([]*device.DeviceUsage{usage}, enpuTestRequest(tc.incomingMode), incoming, enpuTestNode(true, true), nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(incoming, enpuTestNode(true, true), nil), []*device.DeviceUsage{usage}, enpuTestRequest(tc.incomingMode))
 			if fit != tc.wantFit {
 				t.Fatalf("Fit = %v, want %v; reason = %s", fit, tc.wantFit, reason)
 			}
@@ -483,7 +483,7 @@ func TestENPUFitChecksConflictBeforeModeCompatibility(t *testing.T) {
 			usage.Used = tc.used
 			usage.Count = tc.count
 
-			fit, allocation, reason := dev.Fit([]*device.DeviceUsage{usage}, enpuTestRequest(tc.incomingMode), incoming, enpuTestNode(true, true), nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(incoming, enpuTestNode(true, true), nil), []*device.DeviceUsage{usage}, enpuTestRequest(tc.incomingMode))
 			if fit {
 				t.Fatalf("Fit = true, want false; allocation = %+v", allocation)
 			}

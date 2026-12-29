@@ -18,12 +18,35 @@ data:
     apiVersion: kubescheduler.config.k8s.io/v1beta2
     {{- end }}
     kind: KubeSchedulerConfiguration
+    {{- if eq .Values.scheduler.mode "framework" }}
+    delayCacheUntilActive: true
+    {{- end }}
     leaderElection:
       leaderElect: {{ .Values.scheduler.leaderElect }}
       resourceName: {{ .Values.schedulerName | quote }}
       resourceNamespace: {{ include "hami-vgpu.namespace" . | quote }}
     profiles:
     - schedulerName: {{ .Values.schedulerName }}
+    {{- if eq .Values.scheduler.mode "framework" }}
+      plugins:
+        multiPoint:
+          enabled:
+          - name: HAMiDeviceScheduling
+            weight: {{ .Values.scheduler.framework.scoreWeight }}
+      pluginConfig:
+      - name: NodeResourcesFit
+        args:
+          ignoredResources:
+          {{- $ignored := list }}
+          {{- range $resource := include "hami-vgpu.scheduler.managedResources" . | fromYamlArray }}
+          {{- if and $resource.ignoredByScheduler $resource.name }}
+          {{- $ignored = append $ignored $resource.name }}
+          {{- end }}
+          {{- end }}
+          {{- range $ignored | uniq }}
+          - {{ . | quote }}
+          {{- end }}
+    {{- else }}
     extenders:
     {{- if .Values.scheduler.admissionWebhook.enabled }}
     - urlPrefix: "https://127.0.0.1:{{ .Values.scheduler.extenderPort | default 9444 }}"
@@ -44,6 +67,7 @@ data:
       httpTimeout: {{ .Values.scheduler.extenderHTTPTimeout }}s
       managedResources:
       {{- include "hami-vgpu.scheduler.managedResources" . | nindent 6 }}
+{{- end }}
 {{- else }}
   {{/* K8s < 1.22: Use legacy Policy API */}}
   config.json: |

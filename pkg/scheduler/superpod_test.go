@@ -570,7 +570,7 @@ func TestCountFittingPods(t *testing.T) {
 		requests, err := device.Resourcereqs(pod)
 		assert.NilError(t, err)
 		backend := device.GetDevices()[nvidia.NvidiaGPUDevice]
-		fit, _, reason := backend.Fit([]*device.DeviceUsage{gpu}, requests[0][nvidia.NvidiaGPUDevice], pod, node.NodeInfo, nil)
+		fit, _, reason := backend.Fit(device.NewSchedulingContext(pod, node.NodeInfo, nil), []*device.DeviceUsage{gpu}, requests[0][nvidia.NvidiaGPUDevice])
 		assert.Assert(t, fit, "%s", reason)
 		assert.Equal(t, int64(1), count(t, node, pod))
 

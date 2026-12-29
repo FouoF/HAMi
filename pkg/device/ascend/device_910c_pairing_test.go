@@ -52,7 +52,7 @@ func TestAscend910C_FitPartialAllocationBug(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 4, Type: Ascend910CType}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod"}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, req, pod, nodeInfo, nil)
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devices, req)
 
 	if fit {
 		t.Errorf("expected fit=false when only 2 of 4 requested NPUs form full module pairs, got fit=true, allocated=%d, reason=%q",
@@ -82,7 +82,7 @@ func TestAscend910C_FitExactCountBypassBug(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 2, Type: Ascend910CType}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod-2"}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, req, pod, nodeInfo, nil)
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devices, req)
 
 	if fit {
 		t.Errorf("expected fit=false when the 2 candidate NPUs come from two different partial modules (not one full pair), got fit=true, allocated=%d, reason=%q",
@@ -112,7 +112,7 @@ func TestAscend910C_FitFullPairSucceeds(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 2, Type: Ascend910CType}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod-3"}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, req, pod, nodeInfo, nil)
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devices, req)
 
 	if !fit || len(tmpDevs[Ascend910CType]) != 2 {
 		t.Errorf("expected fit=true with 2 allocated devices for one full module pair, got fit=%v, allocated=%d, reason=%q",
@@ -139,7 +139,7 @@ func TestAscend910C_FitWithoutNetworkID_ValidatesPairing(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 2, Type: Ascend910CType}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod-no-netid"}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, req, pod, nodeInfo, nil)
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devices, req)
 
 	if fit {
 		t.Errorf("expected fit=false when NetworkID is absent and the 2 candidate NPUs belong to different modules (indices 0 and 2), got fit=true, allocated=%d, reason=%q",
@@ -154,7 +154,7 @@ func TestAscend910C_FitWithoutNetworkID_ValidatesPairing(t *testing.T) {
 		{ID: "dev-0", Index: 0, Count: 1, Used: 0, Totalmem: 32000, Health: true, CustomInfo: map[string]any{}},
 		{ID: "dev-1", Index: 1, Count: 1, Used: 0, Totalmem: 32000, Health: true, CustomInfo: map[string]any{}},
 	}
-	fitPair, tmpDevsPair, reasonPair := dev.Fit(devicesPair, req, pod, nodeInfo, nil)
+	fitPair, tmpDevsPair, reasonPair := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devicesPair, req)
 	if !fitPair || len(tmpDevsPair[Ascend910CType]) != 2 {
 		t.Errorf("expected fit=true when NetworkID is absent but candidate devices form a full module pair (indices 0 and 1), got fit=%v, allocated=%d, reason=%q",
 			fitPair, len(tmpDevsPair[Ascend910CType]), reasonPair)
@@ -196,7 +196,7 @@ func TestComputeBestCombination910C_NoFullPairsReturnsEmpty(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 4, Type: Ascend910CType}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod-no-netid-no-pairs"}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, req, pod, nodeInfo, nil)
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, nil), devices, req)
 	if fit {
 		t.Errorf("expected fit=false when no candidates without NetworkID form full module pairs, got fit=true, allocated=%d, reason=%q",
 			len(tmpDevs[Ascend910CType]), reason)

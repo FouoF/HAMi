@@ -27,12 +27,12 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/klog/v2"
 )
 
 type EnflameDevices struct{}
@@ -484,7 +484,10 @@ func (dev *EnflameDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsa
 	return nil
 }
 
-func (enf *EnflameDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (enf *EnflameDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	allocated := sched.Allocated
+
 	k := request
 	originReq := k.Nums
 	klog.InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", k)
@@ -573,7 +576,7 @@ func (enf *EnflameDevices) Fit(devices []*device.DeviceUsage, request device.Con
 			klog.V(5).InfoS(common.CardInsufficientCore, "pod", klog.KObj(pod), "device", dev.ID, "device index", i, "device total core", dev.Totalcore, "device used core", dev.Usedcores, "request cores", needCorePercent)
 			continue
 		}
-		if !device.FitPodQuota(pod, allocated, EnflameVGCUDevice, tmpDevs[k.Type], device.ContainerDevice{
+		if !sched.FitPodQuota(EnflameVGCUDevice, tmpDevs[k.Type], device.ContainerDevice{
 			UUID: dev.ID, Type: EnflameVGCUDevice, Usedmem: profileMemoryMiB, Usedcores: profileCorePercent,
 		}) {
 			reason[common.ResourceQuotaNotFit]++

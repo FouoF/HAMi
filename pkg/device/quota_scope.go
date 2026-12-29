@@ -344,13 +344,13 @@ func (q *QuotaManager) delScopedQuotaLocked(quota *corev1.ResourceQuota) {
 // a backend's resources, fits every scoped quota of its namespace that
 // matches it. As in fitQuotaLocked, a pod that asks for no cores skips the core
 // limit. It requires q.mutex to be held for reading.
-func (q *QuotaManager) fitScopedLocked(pod *corev1.Pod, memName, coreName string, memreq, coresreq int64, blocked *QuotaExceeded) bool {
+func (q *QuotaManager) fitScopedLocked(pod *corev1.Pod, memName, coreName string, memreq, coresreq int64, blocked *QuotaExceeded, hypo *HypotheticalUsage) bool {
 	quotas := q.scoped[pod.Namespace]
 	if len(quotas) == 0 {
 		return true
 	}
 	scopes := scopesOf(pod)
-	hypo := q.hypotheticalFor(pod)
+
 	fits := true
 	for name, sq := range quotas {
 		if !sq.matches(scopes) {

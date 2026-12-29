@@ -25,13 +25,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
 type AWSNeuronDevices struct {
@@ -534,7 +534,9 @@ func graphSelect(devices []*device.DeviceUsage, count int, totalCoresreq int64) 
 	return []int{}, nil
 }
 
-func (neuron *AWSNeuronDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeinfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (neuron *AWSNeuronDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+
 	k := request
 	originReq := k.Nums
 	klog.InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", k)

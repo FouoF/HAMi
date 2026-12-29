@@ -433,7 +433,7 @@ func TestPool_FailedPodListKeepsKnownFreeServer(t *testing.T) {
 				}
 			}
 			for range 2 {
-				fit, allocated, reason := dev.Fit(usage, request(1, 1000), &corev1.Pod{}, &device.NodeInfo{ID: "cpu-2"}, nil)
+				fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{ID: "cpu-2"}, nil), usage, request(1, 1000))
 				assert.Check(t, fit == (server == "gpu-free"), "server %s: fit=%v, reason=%s", server, fit, reason)
 				if fit {
 					assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1, "the free server hands out the card asked for")
@@ -491,7 +491,7 @@ func TestPool_FailedPodListRequiresUnchangedServer(t *testing.T) {
 				for _, d := range reported {
 					assert.Check(t, !d.Health, "a changed server's card %s must remain unavailable", d.ID)
 				}
-				fit, _, _ := dev.Fit(cached, request(1, 0), &corev1.Pod{}, nil, nil)
+				fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), cached, request(1, 0))
 				assert.Check(t, !fit, "stale healthy usage must not bypass the current pool")
 				// Reappearance of the old hardware or readiness is not a new
 				// reservation baseline, even when metrics respond successfully.
@@ -500,7 +500,7 @@ func TestPool_FailedPodListRequiresUnchangedServer(t *testing.T) {
 			listPods = func(context.Context) ([]corev1.Pod, error) { return nil, nil }
 			dev.pool.fetchedAt = time.Time{}
 			dev.pool.snapshot(context.Background())
-			fit, _, reason := dev.Fit(cached, request(1, 0), &corev1.Pod{}, nil, nil)
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), cached, request(1, 0))
 			assert.Check(t, fit, "a successful Pod list restores the unchanged healthy server: %s", reason)
 		})
 	}
@@ -572,7 +572,7 @@ func TestPool_FailedPodListBlocksAllocation(t *testing.T) {
 						Totalmem: d.Devmem, Totalcore: d.Devcore, Health: d.Health,
 					})
 				}
-				fit, _, _ := dev.Fit(devices, request(1, mem), &corev1.Pod{}, nil, nil)
+				fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, mem))
 				return fit
 			}
 

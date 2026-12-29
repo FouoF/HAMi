@@ -44,6 +44,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/topology"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
@@ -497,7 +498,7 @@ func TestGangSearchSkipsEqualMembers(t *testing.T) {
 	members[64].pod.Spec.NodeSelector = map[string]string{"zone": "a"}
 	assert.Equal(t, 1, topologyGangMemberClasses(members)[64], "a different node selector is a different member")
 
-	budget := &topologyGangSearchBudget{classes: classes}
+	budget := &topology.SearchBudget{Classes: classes}
 	candidates, fits := map[string]*NodeUsage{}, map[string]topologyGangNodeFit{}
 	for _, node := range c.nodeNames {
 		candidates[node], fits[node] = &NodeUsage{}, topologyGangNodeFit{capacity: 33}
@@ -508,10 +509,10 @@ func TestGangSearchSkipsEqualMembers(t *testing.T) {
 	feasible, _ := topologyGangFeasibleNodes(c.s.topologySnapshot().tree, candidates, fits, nil, 1, 65, nil, budget,
 		func(_ string, assigned []int) bool { return len(assigned) <= 32 })
 	assert.Empty(t, feasible)
-	assert.Less(t, budget.attempts, maxTopologyGangSearchStates, "the search must finish, not run out of attempts")
+	assert.Less(t, budget.Attempts, topology.MaxSearchStates, "the search must finish, not run out of attempts")
 
-	budget = &topologyGangSearchBudget{deadline: time.Now()}
-	assert.False(t, budget.spend(), "the search also ends when its time is up")
+	budget = &topology.SearchBudget{Deadline: time.Now()}
+	assert.False(t, budget.Spend(), "the search also ends when its time is up")
 }
 
 // Every case leaves room for one member only, for a reason that HAMi does not

@@ -25,16 +25,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
-
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/util"
+	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
 
 func Test_MutateAdmission(t *testing.T) {
@@ -412,7 +412,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 2, Type: AMDDevice}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, got, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok)
 		assert.Equal(t, 2, len(got[AMDDevice]))
 		// reverse iteration prefers higher-count card first
@@ -439,7 +439,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 500, MemPercentagereq: 0, Coresreq: 50}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, got, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok)
 		assert.Equal(t, "dev-1", got[AMDDevice][0].UUID)
 		assert.Equal(t, int64(500), got[AMDDevice][0].Usedmem)
@@ -468,7 +468,7 @@ func TestDevices_Fit(t *testing.T) {
 			}}
 			req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, Coresreq: tc.coresReq}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
-			ok, got, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, got, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, tc.wantOK, ok, tc.name)
 			if tc.wantOK {
 				assert.Equal(t, tc.wantCores, got[AMDDevice][0].Usedcores, tc.name)
@@ -488,7 +488,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, Coresreq: 10}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, got, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok)
 		assert.Equal(t, productType, got[AMDDevice][0].Type)
 		assert.Equal(t, "", reason)
@@ -502,7 +502,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, Coresreq: 1}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, got, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok)
 		assert.Equal(t, int64(1), got[AMDDevice][0].Usedcores)
 	})
@@ -516,7 +516,7 @@ func TestDevices_Fit(t *testing.T) {
 			req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, Coresreq: cores}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-			ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, false, ok)
 			assert.Equal(t, "core limit out of range", reason)
 		}
@@ -525,7 +525,7 @@ func TestDevices_Fit(t *testing.T) {
 	t.Run("empty devices with invalid coresreq returns out of range", func(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, Coresreq: 150}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "core limit out of range", reason)
 	})
@@ -536,7 +536,7 @@ func TestDevices_Fit(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "core limit out of range", reason)
 	})
@@ -552,7 +552,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 500, MemPercentagereq: 0, Coresreq: 10}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardInsufficientMemory))
 	})
@@ -568,7 +568,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, MemPercentagereq: 0, Coresreq: 100}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardInsufficientCore))
 	})
@@ -584,7 +584,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, MemPercentagereq: 0, Coresreq: 10}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AMDUseUUID: "dev-0"}}}
 
-		ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 	})
@@ -600,7 +600,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, MemPercentagereq: 0, Coresreq: 10}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardTimeSlicingExhausted))
 	})
@@ -616,7 +616,7 @@ func TestDevices_Fit(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 100, MemPercentagereq: 0, Coresreq: 10}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-		ok, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardNotHealth))
 	})
@@ -727,25 +727,25 @@ func TestMemoryPercentage(t *testing.T) {
 		}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, MemPercentagereq: 25, Coresreq: 50}
-		ok, got, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, int64(4096), got[AMDDevice][0].Usedmem)
 
 		// an absolute request wins over the percentage
 		req.Memreq = 1024
-		ok, got, reason = dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, int64(1024), got[AMDDevice][0].Usedmem)
 
 		// 100% books the whole card
 		req = device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, MemPercentagereq: 100, Coresreq: 50}
-		_, got, _ = dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		_, got, _ = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, int64(16384), got[AMDDevice][0].Usedmem)
 
 		// not enough memory left on the only card
 		devices[0].Usedmem = 14000
 		req = device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, MemPercentagereq: 25, Coresreq: 50}
-		ok, _, reason = dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.CardInsufficientMemory))
 	})
@@ -757,7 +757,7 @@ func TestMemoryPercentage(t *testing.T) {
 		}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, MemPercentagereq: 1, Coresreq: 50}
-		_, got, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		_, got, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, int64(1), got[AMDDevice][0].Usedmem)
 	})
 }
@@ -793,7 +793,7 @@ func TestFitNumaBind(t *testing.T) {
 	// With numa-bind the scheduler sorts the devices so each NUMA node is one run.
 	t.Run("numa-bind puts both GPUs on one NUMA node", func(t *testing.T) {
 		devices := gpus(0, 0, 1, 1)
-		ok, got, reason := dev.Fit(devices, req, pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok, reason)
 		numas := numaOf(devices, got[AMDDevice])
 		assert.Equal(t, 2, len(numas))
@@ -801,29 +801,29 @@ func TestFitNumaBind(t *testing.T) {
 	})
 	t.Run("without it the GPUs may span NUMA nodes", func(t *testing.T) {
 		devices := gpus(0, 1, 0, 1)
-		ok, got, reason := dev.Fit(devices, req, pod(nil), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(nil), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok, reason)
 		numas := numaOf(devices, got[AMDDevice])
 		assert.Assert(t, numas[0] != numas[1])
 	})
 	t.Run("no NUMA node holds enough GPUs", func(t *testing.T) {
-		ok, _, reason := dev.Fit(gpus(0, 1), req, pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{}), gpus(0, 1), req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.NumaNotFit), reason)
 	})
 	t.Run("a single GPU request ignores the bind", func(t *testing.T) {
 		one := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 1000, Coresreq: 25}
-		ok, got, reason := dev.Fit(gpus(0, 1), one, pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{}), gpus(0, 1), one)
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, 1, len(got[AMDDevice]))
 	})
 	t.Run("unknown NUMA (-1) on every GPU still fits", func(t *testing.T) {
-		ok, _, reason := dev.Fit(gpus(-1, -1), req, pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod(map[string]string{AMDNumaBind: "true"}), &device.NodeInfo{}, &device.PodDevices{}), gpus(-1, -1), req)
 		assert.Equal(t, true, ok, reason)
 	})
 	t.Run("a value that is not true leaves the bind off", func(t *testing.T) {
 		devices := gpus(0, 1, 0, 1)
-		ok, got, reason := dev.Fit(devices, req, pod(map[string]string{AMDNumaBind: "no"}), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(map[string]string{AMDNumaBind: "no"}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 		assert.Equal(t, true, ok, reason)
 		numas := numaOf(devices, got[AMDDevice])
 		assert.Assert(t, numas[0] != numas[1])
@@ -861,24 +861,24 @@ func TestDevices_Fit_ResourceQuota(t *testing.T) {
 
 	t.Run("a request inside the quota fits", func(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 5000, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, true, ok, reason)
 	})
 	t.Run("an explicit request over the quota is denied", func(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 7000, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "1/1 ResourceQuotaNotFit", reason)
 	})
 	t.Run("a whole-card request is charged the whole card", func(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "1/1 ResourceQuotaNotFit", reason)
 	})
 	t.Run("a percentage request is charged its resolved memory", func(t *testing.T) {
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, MemPercentagereq: 50, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "1/1 ResourceQuotaNotFit", reason)
 	})
@@ -892,14 +892,14 @@ func TestDevices_Fit_ResourceQuota(t *testing.T) {
 			})
 		})
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 3000, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, false, ok)
 		assert.Equal(t, "1/1 ResourceQuotaNotFit", reason)
 	})
 	t.Run("another namespace is not limited", func(t *testing.T) {
 		other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "elsewhere", Annotations: map[string]string{}}}
 		req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 7000, Coresreq: 50}
-		ok, _, reason := dev.Fit(newDevices(), req, other, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(other, &device.NodeInfo{}, &device.PodDevices{}), newDevices(), req)
 		assert.Equal(t, true, ok, reason)
 	})
 	t.Run("the core quota counts the CUs of the card", func(t *testing.T) {
@@ -921,7 +921,7 @@ func TestDevices_Fit_ResourceQuota(t *testing.T) {
 			qm.AddQuota(coreQuota)
 			devices := newDevices()
 			devices[0].Totalcore = 64
-			ok, _, reason := dev.Fit(devices, req, corePod, &device.NodeInfo{}, &allocated)
+			ok, _, reason := dev.Fit(device.NewSchedulingContext(corePod, &device.NodeInfo{}, &allocated), devices, req)
 			qm.DelQuota(coreQuota)
 			assert.Equal(t, want, ok, reason)
 			if !want {
@@ -1076,23 +1076,23 @@ func TestFitLinkBind(t *testing.T) {
 	bind := map[string]string{AMDLinkBind: "true"}
 
 	t.Run("a linked group of 4 stays inside one quad", func(t *testing.T) {
-		ok, got, reason := dev.Fit(gpus(), req(4), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), gpus(), req(4))
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, 4, len(got[AMDDevice]))
 		assert.Equal(t, 1, len(quadOf(got[AMDDevice])))
 	})
 	t.Run("a linked pair is two GPUs of one quad", func(t *testing.T) {
-		ok, got, reason := dev.Fit(gpus(), req(2), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), gpus(), req(2))
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, 1, len(quadOf(got[AMDDevice])))
 	})
 	t.Run("without the bind the same request crosses quads", func(t *testing.T) {
-		ok, got, reason := dev.Fit(gpus(), req(4), pod(nil), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(nil), &device.NodeInfo{}, &device.PodDevices{}), gpus(), req(4))
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, 2, len(quadOf(got[AMDDevice])))
 	})
 	t.Run("5 GPUs cannot be one clique", func(t *testing.T) {
-		ok, _, reason := dev.Fit(gpus(), req(5), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), gpus(), req(5))
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.GPULinkNotFit), reason)
 	})
@@ -1103,7 +1103,7 @@ func TestFitLinkBind(t *testing.T) {
 				d.Used = d.Count
 			}
 		}
-		ok, got, reason := dev.Fit(devices, req(4), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), devices, req(4))
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, true, quadOf(got[AMDDevice])["1"])
 		assert.Equal(t, 1, len(quadOf(got[AMDDevice])))
@@ -1114,11 +1114,11 @@ func TestFitLinkBind(t *testing.T) {
 			d.CustomInfo = map[string]any{"pciBDF": d.CustomInfo["pciBDF"]}
 			bare = append(bare, d)
 		}
-		ok, _, _ := dev.Fit(bare, req(2), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, _ := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), bare, req(2))
 		assert.Equal(t, false, ok)
 	})
 	t.Run("one GPU ignores the bind", func(t *testing.T) {
-		ok, _, reason := dev.Fit(gpus(), req(1), pod(bind), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod(bind), &device.NodeInfo{}, &device.PodDevices{}), gpus(), req(1))
 		assert.Equal(t, true, ok, reason)
 	})
 	t.Run("peers as a string slice work too", func(t *testing.T) {
@@ -1175,19 +1175,19 @@ func TestFitTopologyAware(t *testing.T) {
 	}
 
 	t.Run("a group of 4 is one XGMI quad", func(t *testing.T) {
-		ok, got, reason := dev.Fit(build(sameNuma, true), req(4), pod(topo), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(topo), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true), req(4))
 		assert.Equal(t, true, ok, reason)
 		g := idxs(got[AMDDevice])
 		assert.Assert(t, slices.Equal(g, []int{0, 1, 2, 3}) || slices.Equal(g, []int{4, 5, 6, 7}), "%v", g)
 	})
 	t.Run("without the policy the first GPUs are taken, across quads", func(t *testing.T) {
-		ok, got, reason := dev.Fit(build(sameNuma, true), req(4), pod(nil), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(nil), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true), req(4))
 		assert.Equal(t, true, ok, reason)
 		g := idxs(got[AMDDevice])
 		assert.Assert(t, !slices.Equal(g, []int{0, 1, 2, 3}) && !slices.Equal(g, []int{4, 5, 6, 7}), "%v", g)
 	})
 	t.Run("5 GPUs still fit and contain a whole quad", func(t *testing.T) {
-		ok, got, reason := dev.Fit(build(sameNuma, true), req(5), pod(topo), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(topo), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true), req(5))
 		assert.Equal(t, true, ok, reason)
 		g := idxs(got[AMDDevice])
 		assert.Equal(t, 5, len(g))
@@ -1204,7 +1204,7 @@ func TestFitTopologyAware(t *testing.T) {
 	})
 	t.Run("without links the NUMA node decides", func(t *testing.T) {
 		numa := func(i int) int { return i % 2 } // even GPUs on NUMA 0, odd on NUMA 1
-		ok, got, reason := dev.Fit(build(numa, false), req(2), pod(topo), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(topo), &device.NodeInfo{}, &device.PodDevices{}), build(numa, false), req(2))
 		assert.Equal(t, true, ok, reason)
 		g := idxs(got[AMDDevice])
 		assert.Equal(t, g[0]%2, g[1]%2)
@@ -1212,26 +1212,26 @@ func TestFitTopologyAware(t *testing.T) {
 	t.Run("numa-bind limits the choice to one NUMA node", func(t *testing.T) {
 		numa := func(i int) int { return i % 2 }
 		annos := map[string]string{util.GPUSchedulerPolicyAnnotationKey: string(util.GPUSchedulerPolicyTopology), AMDNumaBind: "true"}
-		ok, got, reason := dev.Fit(build(numa, true), req(2), pod(annos), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(annos), &device.NodeInfo{}, &device.PodDevices{}), build(numa, true), req(2))
 		assert.Equal(t, true, ok, reason)
 		g := idxs(got[AMDDevice])
 		assert.Equal(t, g[0]%2, g[1]%2)
-		ok, _, reason = dev.Fit(build(numa, true), req(5), pod(annos), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason = dev.Fit(device.NewSchedulingContext(pod(annos), &device.NodeInfo{}, &device.PodDevices{}), build(numa, true), req(5))
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.NumaNotFit), reason)
 	})
 	t.Run("link-bind still demands a clique", func(t *testing.T) {
 		annos := map[string]string{util.GPUSchedulerPolicyAnnotationKey: string(util.GPUSchedulerPolicyTopology), AMDLinkBind: "true"}
-		ok, _, reason := dev.Fit(build(sameNuma, true), req(5), pod(annos), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod(annos), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true), req(5))
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.GPULinkNotFit), reason)
 	})
 	t.Run("not enough free GPUs fails as before", func(t *testing.T) {
-		ok, _, _ := dev.Fit(build(sameNuma, true)[:3], req(4), pod(topo), &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, _ := dev.Fit(device.NewSchedulingContext(pod(topo), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true)[:3], req(4))
 		assert.Equal(t, false, ok)
 	})
 	t.Run("a single GPU keeps the plain path", func(t *testing.T) {
-		ok, got, reason := dev.Fit(build(sameNuma, true), req(1), pod(topo), &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod(topo), &device.NodeInfo{}, &device.PodDevices{}), build(sameNuma, true), req(1))
 		assert.Equal(t, true, ok, reason)
 		assert.Equal(t, 1, len(got[AMDDevice]))
 	})
@@ -1278,7 +1278,7 @@ func TestFitTopologyQuotaAndNumaGroups(t *testing.T) {
 
 	t.Run("a quota that covers the request does not cut the candidates", func(t *testing.T) {
 		setQuota(t, "4000")
-		ok, got, reason := dev.Fit(gpus(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), gpus(), req)
 		assert.Equal(t, true, ok, reason)
 		quad := -1
 		for _, c := range got[AMDDevice] {
@@ -1292,7 +1292,7 @@ func TestFitTopologyQuotaAndNumaGroups(t *testing.T) {
 	})
 	t.Run("the chosen group as a whole must fit the quota", func(t *testing.T) {
 		setQuota(t, "3000")
-		ok, _, reason := dev.Fit(gpus(), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), gpus(), req)
 		assert.Equal(t, false, ok)
 		assert.Assert(t, strings.Contains(reason, common.ResourceQuotaNotFit), reason)
 	})
@@ -1456,7 +1456,7 @@ func TestComputeSharing(t *testing.T) {
 			Type: AMDDevice, Health: true, CustomInfo: map[string]any{},
 		}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
-		ok, got, _ := dev.Fit(busy, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, got, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), busy, req)
 		if !ok {
 			return false, 0
 		}
@@ -1479,7 +1479,7 @@ func TestComputeSharing(t *testing.T) {
 	dev := InitAMDGPUDevice(cfg)
 	req, err := dev.GenerateResourceRequests(&corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"amd.com/gpu": q(1)}}})
 	assert.NilError(t, err)
-	ok, got, _ := dev.Fit(idle, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	ok, got, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), idle, req)
 	assert.Assert(t, ok)
 	assert.Equal(t, int64(64), got[AMDDevice][0].Usedcores, "a whole GPU still takes every CU")
 }
@@ -1499,17 +1499,17 @@ func TestFitSkipsCordonedDevices(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: AMDDevice, Memreq: 1000, Coresreq: 25}
 
-	ok, got, reason := dev.Fit(devices(), req, pod, node(map[string]string{common.DeviceCordonAnnotation: "dev-1, other"}), &device.PodDevices{})
+	ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, node(map[string]string{common.DeviceCordonAnnotation: "dev-1, other"}), &device.PodDevices{}), devices(), req)
 	assert.Equal(t, true, ok, reason)
 	assert.Equal(t, "dev-0", got[AMDDevice][0].UUID)
 
-	ok, _, reason = dev.Fit(devices(), req, pod, node(map[string]string{common.DeviceCordonAnnotation: "dev-0,dev-1"}), &device.PodDevices{})
+	ok, _, reason = dev.Fit(device.NewSchedulingContext(pod, node(map[string]string{common.DeviceCordonAnnotation: "dev-0,dev-1"}), &device.PodDevices{}), devices(), req)
 	assert.Equal(t, false, ok)
 	assert.Assert(t, strings.Contains(reason, common.CardCordoned), reason)
 
 	// no annotation, an empty one, and no node info at all cordon nothing
 	for _, n := range []*device.NodeInfo{node(nil), node(map[string]string{common.DeviceCordonAnnotation: " , "}), {}, nil} {
-		ok, _, reason = dev.Fit(devices(), req, pod, n, &device.PodDevices{})
+		ok, _, reason = dev.Fit(device.NewSchedulingContext(pod, n, &device.PodDevices{}), devices(), req)
 		assert.Equal(t, true, ok, reason)
 	}
 }
@@ -1518,7 +1518,7 @@ func TestFitRejectsCoreRequestWhenDeviceReportsNoCores(t *testing.T) {
 	dev := InitAMDGPUDevice(AMDConfig{})
 	devices := []*device.DeviceUsage{{ID: "gpu-0", Type: AMDDevice, Health: true, Count: 1, Totalmem: 1000}}
 	request := device.ContainerDeviceRequest{Type: AMDDevice, Nums: 1, Memreq: 100, Coresreq: 10}
-	ok, _, reason := dev.Fit(devices, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	ok, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	assert.Equal(t, ok, false)
 	assert.Assert(t, strings.Contains(reason, common.CardInsufficientCore), "reason: %s", reason)
 }
@@ -1707,7 +1707,7 @@ func TestAMDDevices_Fit_NumaBindingInsufficientCandidatesExcludesNumaNotFit(t *t
 			},
 		},
 	}
-	fit, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, !strings.Contains(reason, common.NumaNotFit), "unexpected NumaNotFit in reason: %s", reason)
 	assert.Assert(t, strings.Contains(reason, common.ExclusiveDeviceAllocateConflict), "expected ExclusiveDeviceAllocateConflict in reason: %s", reason)

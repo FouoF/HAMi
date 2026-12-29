@@ -24,6 +24,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 )
 
 // Scoring treats a request as a MIG request on the GPUs Fit gives it: an
@@ -42,8 +43,8 @@ func TestIsMIGRequestWithEmptyAllocateMode(t *testing.T) {
 		{annotations: map[string]string{nvidia.AllocateMode: nvidia.HamiCoreMode}, want: false},
 	} {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: tc.annotations}}
-		if got := isMIGRequest(request, devices, pod); got != tc.want {
-			t.Errorf("annotations %v: isMIGRequest = %v, want %v", tc.annotations, got, tc.want)
+		if got := allocator.IsMIGRequest(request, devices, pod); got != tc.want {
+			t.Errorf("annotations %v: allocator.IsMIGRequest = %v, want %v", tc.annotations, got, tc.want)
 		}
 	}
 }

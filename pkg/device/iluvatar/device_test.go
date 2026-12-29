@@ -24,16 +24,16 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
-
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/klog/v2"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/util"
+	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
 
 func TestEnabled(t *testing.T) {
@@ -605,7 +605,7 @@ func TestFit_MutexRejectsUsedDevice(t *testing.T) {
 		Annotations: map[string]string{"hami.io/gpu-scheduler-policy": "mutex"},
 	}}
 
-	ok, _, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	assert.Equal(t, ok, false)
 	assert.Equal(t, reason, "1/1 ExclusiveDeviceAllocateConflict")
 }
@@ -954,7 +954,7 @@ func Test_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			ok, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			ok, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if test.wantOK {
 				if len(result["MR-V100"]) != test.wantLen {
 					t.Errorf("expected %d, got %d", test.wantLen, len(result["MR-V100"]))
@@ -1204,7 +1204,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, ok, tt.wantOk)
 		})
 	}
@@ -1216,7 +1216,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1000,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -1231,7 +1231,7 @@ func TestFit_CoresValidation(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})

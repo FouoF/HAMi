@@ -144,7 +144,7 @@ func TestFitMatchesPercentageToMigProfileShare(t *testing.T) {
 				Count: 7, Totalmem: tt.totalmem, Totalcore: 100, MigProfiles: tt.profiles,
 			}
 			request := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, MemPercentagereq: tt.percentage}
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{usage}, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 			if fit != (tt.wantMem > 0) {
 				t.Fatalf("fit=%v (%s), want %v", fit, reason, tt.wantMem > 0)
 			}
@@ -170,7 +170,7 @@ func TestFitUsesEffectivePercentageMemoryForMigPlacement(t *testing.T) {
 	request := device.ContainerDeviceRequest{
 		Nums: 1, Type: NvidiaGPUDevice, MemPercentagereq: 25,
 	}
-	fit, _, _ := dev.Fit([]*device.DeviceUsage{usage}, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 	if fit {
 		t.Fatal("25 percent memory request should not fit when only a 1g placement remains")
 	}
@@ -208,7 +208,7 @@ func TestFitIgnoresCoreRequestWhenMigPlacementIsFree(t *testing.T) {
 				})
 			}
 			request := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 4000, Coresreq: tt.coresreq}
-			fit, result, reason := dev.Fit([]*device.DeviceUsage{usage}, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 			if fit != tt.want {
 				t.Fatalf("fit=%v, want %v (%s)", fit, tt.want, reason)
 			}

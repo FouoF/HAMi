@@ -134,14 +134,14 @@ func Test_Fit_WholeDeviceNotShared(t *testing.T) {
 		},
 	})
 	assert.NilError(t, err)
-	fit, tmp, reason := dev.Fit([]*device.DeviceUsage{du}, wholeDevice, podA, &device.NodeInfo{}, &device.PodDevices{})
+	fit, tmp, reason := dev.Fit(device.NewSchedulingContext(podA, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{du}, wholeDevice)
 	assert.Equal(t, fit, true, reason)
 	cd := tmp[AWSNeuronDevice][0]
 	assert.NilError(t, dev.AddResourceUsage(podA, du, &cd))
 
 	podB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "default", Annotations: map[string]string{}}}
 	coreReq := device.ContainerDeviceRequest{Nums: 1, Type: AWSNeuronDevice, Coresreq: 2}
-	fitB, _, _ := dev.Fit([]*device.DeviceUsage{du}, coreReq, podB, &device.NodeInfo{}, &device.PodDevices{})
+	fitB, _, _ := dev.Fit(device.NewSchedulingContext(podB, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{du}, coreReq)
 	assert.Equal(t, fitB, false)
 }
 
@@ -170,7 +170,7 @@ func Test_Fit_FourCoreRequestNeedsEnoughDeviceCapacity(t *testing.T) {
 		CustomInfo: inf1Devices[0].CustomInfo,
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "four-core", Namespace: "default", Annotations: map[string]string{}}}
-	fit, allocations, reason := dev.Fit([]*device.DeviceUsage{inf1Usage}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{inf1Usage}, request)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocations[AWSNeuronDevice][0].Usedcores, int64(15))
 
@@ -185,7 +185,7 @@ func Test_Fit_FourCoreRequestNeedsEnoughDeviceCapacity(t *testing.T) {
 		Health:     true,
 		CustomInfo: inf2Devices[0].CustomInfo,
 	}
-	fit, _, _ = dev.Fit([]*device.DeviceUsage{inf2Usage}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{inf2Usage}, request)
 	assert.Equal(t, fit, false)
 }
 
@@ -206,7 +206,7 @@ func Test_Fit_SharedCoresAreDistinctAndReplayable(t *testing.T) {
 	assert.NilError(t, err)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 	for _, wantMask := range []int64{1, 2, 4, 8} {
-		fit, allocations, reason := dev.Fit([]*device.DeviceUsage{usage}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+		fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 		assert.Equal(t, fit, true, reason)
 		allocation := allocations[AWSNeuronDevice][0]
 		assert.Equal(t, allocation.Usedcores, wantMask)
@@ -219,7 +219,7 @@ func Test_Fit_SharedCoresAreDistinctAndReplayable(t *testing.T) {
 		assert.Equal(t, usage.CustomInfo[AWSUsageInfo], int(usage.Usedcores))
 	}
 	assert.Equal(t, usage.Usedcores, int64(15))
-	fit, _, _ := dev.Fit([]*device.DeviceUsage{usage}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 	assert.Equal(t, fit, false)
 }
 
@@ -254,7 +254,7 @@ func Test_Fit_NeuronCoreRequestRequiresContiguousRange(t *testing.T) {
 				Usedcores: test.used, Type: AWSNeuronDevice, Health: true,
 				CustomInfo: map[string]any{AWSCoresPerNeuronDevice: int64(4)},
 			}
-			fit, allocations, reason := dev.Fit([]*device.DeviceUsage{usage}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request)
 			assert.Equal(t, fit, test.fit, reason)
 			if !test.fit {
 				return
@@ -300,7 +300,7 @@ func Test_Fit_MultiDeviceCoreRequestUsesNodeGeometry(t *testing.T) {
 			assert.NilError(t, err)
 			assert.Equal(t, request.Nums, int64(1))
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
-			fit, allocations, reason := dev.Fit(usages, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), usages, request)
 			assert.Equal(t, fit, true, reason)
 			assert.Equal(t, len(allocations[AWSNeuronDevice]), len(test.wantMasks))
 			for i, want := range test.wantMasks {
@@ -407,7 +407,7 @@ func Test_Fit_MultiDeviceAllocationRespectsUUIDConstraints(t *testing.T) {
 			req, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 			assert.NilError(t, err)
 
-			fit, allocations, reason := dev.Fit(usages, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), usages, req)
 			assert.Equal(t, fit, tt.wantFit, reason)
 			if tt.wantFit {
 				allocatedDevs := allocations[AWSNeuronDevice]
@@ -618,7 +618,7 @@ func Test_Fit_MultiDevice(t *testing.T) {
 			req, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 			assert.NilError(t, err)
 
-			fit, allocations, reason := dev.Fit(usages, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), usages, req)
 			assert.Equal(t, fit, tt.wantFit, reason)
 			if !tt.wantFit {
 				if tt.wantReason != "" {

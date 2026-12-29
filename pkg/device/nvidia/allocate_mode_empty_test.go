@@ -49,7 +49,7 @@ func TestEmptyAllocateModeAllowsEveryMode(t *testing.T) {
 		devices := []*device.DeviceUsage{{ID: "dev-0", Count: 10, Totalmem: 1024, Totalcore: 100, Type: NvidiaGPUDevice, Mode: HamiCoreMode, Health: true}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default", Annotations: annos}}
 		request := device.ContainerDeviceRequest{Nums: 1, Memreq: 512, Coresreq: 10, Type: NvidiaGPUDevice}
-		if fit, _, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{}); !fit {
+		if fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request); !fit {
 			t.Errorf("vgpu-mode %q: pod does not fit an idle GPU: %s", value, reason)
 		}
 	}

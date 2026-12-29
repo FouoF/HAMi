@@ -28,14 +28,14 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/klog/v2"
 )
 
 const (
@@ -330,7 +330,10 @@ func (sdev *MetaxSDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsa
 	return nil
 }
 
-func (mats *MetaxSDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (mats *MetaxSDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	allocated := sched.Allocated
+
 	klog.Infof("pod[%v] container request[%v] devices fit", klog.KObj(pod), request)
 	if request.Coresreq > 100 || request.Coresreq < 0 {
 		klog.ErrorS(nil, "core limit out of range (must be 0-100)", "pod", klog.KObj(pod), "coresreq", request.Coresreq)
@@ -400,7 +403,7 @@ func (mats *MetaxSDevices) Fit(devices []*device.DeviceUsage, request device.Con
 		if appClass == Online {
 			quotaCores = 0
 		}
-		if !device.FitPodQuota(pod, allocated, MetaxSGPUDevice, nil, device.ContainerDevice{
+		if !sched.FitPodQuota(MetaxSGPUDevice, nil, device.ContainerDevice{
 			UUID: dev.ID, Type: MetaxSGPUDevice, Usedmem: memreq, Usedcores: quotaCores,
 		}) {
 			reason[common.ResourceQuotaNotFit]++
@@ -509,7 +512,7 @@ func (mats *MetaxSDevices) Fit(devices []*device.DeviceUsage, request device.Con
 	}
 
 	// Each candidate fits the quota on its own; the selected set must fit together.
-	if !device.FitPodQuota(pod, allocated, MetaxSGPUDevice, containerDevices) {
+	if !sched.FitPodQuota(MetaxSGPUDevice, containerDevices) {
 		reason[common.ResourceQuotaNotFit] += len(containerDevices)
 		klog.V(3).InfoS(common.ResourceQuotaNotFit, "pod", klog.KObj(pod), "devices", len(containerDevices))
 		return false, map[string]device.ContainerDevices{}, common.GenReason(reason, len(devices))

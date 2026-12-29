@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package scheduler
+package allocator
 
 import (
 	"testing"
@@ -31,10 +31,10 @@ func TestNumaBindingRequested(t *testing.T) {
 	pod := func(annos map[string]string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annos}}
 	}
-	assert.Equal(t, false, numaBindingRequested(nil))
-	assert.Equal(t, false, numaBindingRequested(pod(nil)))
-	assert.Equal(t, true, numaBindingRequested(pod(map[string]string{nvidia.NumaBind: "true"})))
-	assert.Equal(t, true, numaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "true"})))
-	assert.Equal(t, false, numaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "false"})))
-	assert.Equal(t, false, numaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "maybe"})))
+	assert.Equal(t, false, NumaBindingRequested(nil))
+	assert.Equal(t, false, NumaBindingRequested(pod(nil)))
+	assert.Equal(t, true, NumaBindingRequested(pod(map[string]string{nvidia.NumaBind: "true"})))
+	assert.Equal(t, true, NumaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "true"})))
+	assert.Equal(t, false, NumaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "false"})))
+	assert.Equal(t, false, NumaBindingRequested(pod(map[string]string{amd.AMDNumaBind: "maybe"})))
 }

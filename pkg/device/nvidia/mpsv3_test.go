@@ -76,7 +76,7 @@ func TestMPSV3AdmissionRejectsReservedEnvFrom(t *testing.T) {
 func TestMPSV3FitReportsIncompatibleStrategy(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{MPSV3ComputeModeAnnotation: MPSV3ServerTimeslice}}}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
-	ok, _, reason := (&NvidiaGPUDevices{}).Fit(mpsV3TestGPUs(MPSV3NamespaceCap, "GPU-a"), req, pod, &device.NodeInfo{}, nil)
+	ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), mpsV3TestGPUs(MPSV3NamespaceCap, "GPU-a"), req)
 	require.False(t, ok)
 	require.Equal(t, "1/1 "+common.CardMPSV3Incompatible, reason)
 }
@@ -171,17 +171,17 @@ func TestMPSV3TimesliceScheduling(t *testing.T) {
 	nv := &NvidiaGPUDevices{}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024, Coresreq: 75}
 	alreadyAllocated := device.PodDevices{NvidiaGPUDevice: {{device.ContainerDevice{UUID: "GPU-a"}}}}
-	fit, result, _ := nv.Fit([]*device.DeviceUsage{usage}, req, pod, &device.NodeInfo{}, &alreadyAllocated)
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &alreadyAllocated), []*device.DeviceUsage{usage}, req)
 	require.True(t, fit)
 	require.Equal(t, int64(75), result[NvidiaGPUDevice][0].Usedcores)
 	req.Coresreq = 76
-	fit, _, _ = nv.Fit([]*device.DeviceUsage{usage}, req, pod, &device.NodeInfo{}, &alreadyAllocated)
+	fit, _, _ = nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &alreadyAllocated), []*device.DeviceUsage{usage}, req)
 	require.False(t, fit)
 	req.Coresreq = 0
-	fit, _, _ = nv.Fit([]*device.DeviceUsage{usage}, req, pod, &device.NodeInfo{}, &alreadyAllocated)
+	fit, _, _ = nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &alreadyAllocated), []*device.DeviceUsage{usage}, req)
 	require.False(t, fit)
 	usage.Used, usage.Usedcores = 0, 0
-	fit, result, _ = nv.Fit([]*device.DeviceUsage{usage}, req, pod, &device.NodeInfo{}, nil)
+	fit, result, _ = nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), []*device.DeviceUsage{usage}, req)
 	require.True(t, fit)
 	require.Equal(t, int64(100), result[NvidiaGPUDevice][0].Usedcores)
 	_, ok := mpsV3Fits(pod, usage, 2, nil, 25, &alreadyAllocated)
@@ -261,7 +261,7 @@ func TestMPSV3FitRetriesCompatibleMemoryGroup(t *testing.T) {
 	}
 	nv := &NvidiaGPUDevices{}
 	request := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, MemPercentagereq: 50, Coresreq: 25}
-	ok, result, reason := nv.Fit(devices, request, &corev1.Pod{}, &device.NodeInfo{}, nil)
+	ok, result, reason := nv.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, nil), devices, request)
 	require.True(t, ok, reason)
 	require.Len(t, result[NvidiaGPUDevice], 2)
 	for _, selected := range result[NvidiaGPUDevice] {
@@ -395,7 +395,7 @@ func TestMPSV3FitRetriesCompatibleExistingGPUSet(t *testing.T) {
 	}
 	nv := &NvidiaGPUDevices{}
 	request := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, Memreq: 1024, Coresreq: 25}
-	ok, chosen, reason := nv.Fit(devices, request, &corev1.Pod{}, &device.NodeInfo{}, nil)
+	ok, chosen, reason := nv.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, nil), devices, request)
 	require.True(t, ok, reason)
 	require.Len(t, chosen[NvidiaGPUDevice], 2)
 	require.Equal(t, "GPU-c", chosen[NvidiaGPUDevice][0].UUID)
@@ -461,7 +461,7 @@ func TestMPSV3MultiGPUQuota(t *testing.T) {
 						pod.Annotations[util.GPUSchedulerPolicyAnnotationKey] = util.GPUSchedulerPolicyTopology.String()
 					}
 					req := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, MemPercentagereq: 50, Coresreq: tc.cores}
-					ok, result, reason := (&NvidiaGPUDevices{}).Fit(devices, req, pod, &device.NodeInfo{}, nil)
+					ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), devices, req)
 					require.Equal(t, tc.want, ok, reason)
 					if ok {
 						require.Len(t, result[NvidiaGPUDevice], 2)
@@ -506,7 +506,7 @@ func TestMPSV3TopologyRejectsHigherScoringPartialOverlap(t *testing.T) {
 					pod.Annotations[NumaBind] = "true"
 				}
 				req := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, Memreq: 2048, Coresreq: 25}
-				ok, result, reason := (&NvidiaGPUDevices{}).Fit(devices, req, pod, node, nil)
+				ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, node, nil), devices, req)
 				require.True(t, ok, reason)
 				var ids []string
 				for _, selected := range result[NvidiaGPUDevice] {
@@ -537,7 +537,7 @@ func TestMPSV3MultiGPUStaticSMs(t *testing.T) {
 					pod.Annotations[util.GPUSchedulerPolicyAnnotationKey] = util.GPUSchedulerPolicyTopology.String()
 				}
 				req := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, Memreq: 2048}
-				ok, result, reason := (&NvidiaGPUDevices{}).Fit(devices, req, pod, &device.NodeInfo{}, nil)
+				ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), devices, req)
 				require.Equal(t, tc.want, ok, reason)
 				if ok {
 					require.Len(t, result[NvidiaGPUDevice], 2)
@@ -587,7 +587,7 @@ func TestMPSV3MultiGPUContainerReservations(t *testing.T) {
 					}
 				}
 				req := device.ContainerDeviceRequest{Nums: tc.nums, Type: NvidiaGPUDevice, Memreq: 2048, Coresreq: 25}
-				ok, result, reason := (&NvidiaGPUDevices{}).Fit(devices, req, &corev1.Pod{}, &device.NodeInfo{}, allocated)
+				ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, allocated), devices, req)
 				require.Equal(t, tc.want, ok, reason)
 				if ok {
 					require.Len(t, result[NvidiaGPUDevice], int(tc.nums))
@@ -631,7 +631,7 @@ func TestMPSV3SchedulingRequiresNodeStrategy(t *testing.T) {
 				_, fits := mpsV3Fits(pod, devices[0], 2, nil, 25, nil)
 				require.Equal(t, want, fits)
 				req := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, Memreq: 2048, Coresreq: 25}
-				fits, _, reason := (&NvidiaGPUDevices{}).Fit(devices, req, pod, &device.NodeInfo{}, nil)
+				fits, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), devices, req)
 				require.Equal(t, want, fits, reason)
 			})
 		}
@@ -698,7 +698,7 @@ func TestMPSV3StaticSMsFitBySMCount(t *testing.T) {
 			req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
 			pod := smPod(tc.sms)
 			pod.UID = "new"
-			ok, result, reason := (&NvidiaGPUDevices{}).Fit([]*device.DeviceUsage{dev}, req, pod, &device.NodeInfo{}, allocated)
+			ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), []*device.DeviceUsage{dev}, req)
 			require.Equal(t, tc.want, ok, reason)
 			if ok {
 				require.Equal(t, charge, result[NvidiaGPUDevice][0].Usedcores)
@@ -749,7 +749,7 @@ func TestMPSV3StaticSMsFitUsesRecordedCharge(t *testing.T) {
 
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "new", Annotations: map[string]string{MPSV3SMCountAnnotation: tc.sms}}}
 			req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
-			ok, _, reason := (&NvidiaGPUDevices{}).Fit([]*device.DeviceUsage{dev}, req, pod, &device.NodeInfo{}, nil)
+			ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), []*device.DeviceUsage{dev}, req)
 			require.Equal(t, tc.want, ok, reason)
 			if !ok {
 				require.Contains(t, reason, common.CardInsufficientCore)
@@ -777,7 +777,7 @@ func TestMPSV3StaticSMsFitCountsInitContainers(t *testing.T) {
 
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "new", Annotations: map[string]string{MPSV3SMCountAnnotation: "16"}}}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
-	ok, _, reason := (&NvidiaGPUDevices{}).Fit([]*device.DeviceUsage{dev}, req, pod, &device.NodeInfo{}, nil)
+	ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), []*device.DeviceUsage{dev}, req)
 	require.False(t, ok, "32 + 32 + 16 SMs do not fit in 72")
 	require.Contains(t, reason, common.CardInsufficientCore)
 }
@@ -831,7 +831,7 @@ func TestMPSV3StaticSMsFitCountsNominatedPods(t *testing.T) {
 
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "lower", Annotations: map[string]string{MPSV3SMCountAnnotation: strconv.FormatInt(tc.sms, 10)}}}
 			req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
-			ok, _, reason := (&NvidiaGPUDevices{}).Fit([]*device.DeviceUsage{dev}, req, pod, &device.NodeInfo{}, nil)
+			ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, nil), []*device.DeviceUsage{dev}, req)
 			require.Equal(t, tc.want, ok, reason)
 		})
 	}
@@ -934,7 +934,7 @@ func TestMPSV3FitChecksCapacityAndMutexBeforeCompatibility(t *testing.T) {
 			maps.Copy(incoming.Annotations, tc.extraAnnos)
 
 			req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1024}
-			fit, allocation, reason := (&NvidiaGPUDevices{}).Fit([]*device.DeviceUsage{dev}, req, incoming, &device.NodeInfo{}, nil)
+			fit, allocation, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(incoming, &device.NodeInfo{}, nil), []*device.DeviceUsage{dev}, req)
 			require.False(t, fit, "Fit = true, want false; allocation = %+v", allocation)
 			require.Empty(t, allocation[NvidiaGPUDevice])
 			require.Equal(t, tc.wantReason, reason)

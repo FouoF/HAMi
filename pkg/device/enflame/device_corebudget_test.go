@@ -57,7 +57,7 @@ func TestFit_AllAdvertisedSlicesSchedulable(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 1, Type: EnflameVGCUDevice, Memreq: 1}
 
 	for i := range 6 {
-		fit, result, reason := dev.Fit([]*device.DeviceUsage{du}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{du}, req)
 		assert.Equal(t, fit, true, "slice %d of 6 rejected: %s", i+1, reason)
 		cd := result[EnflameVGCUDevice][0]
 		assert.NilError(t, dev.AddResourceUsage(pod, du, &cd))
@@ -65,7 +65,7 @@ func TestFit_AllAdvertisedSlicesSchedulable(t *testing.T) {
 	assert.Equal(t, du.Used, int64(6))
 
 	// The device is now genuinely full: a seventh slice must be rejected.
-	fit, _, _ := dev.Fit([]*device.DeviceUsage{du}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{du}, req)
 	assert.Equal(t, fit, false)
 }
 
@@ -83,7 +83,7 @@ func TestFit_MixedProfilesFillDevice(t *testing.T) {
 		{Nums: 1, Type: EnflameVGCUDevice, Memreq: 1},
 	}
 	for i, req := range requests {
-		fit, result, reason := dev.Fit([]*device.DeviceUsage{du}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{du}, req)
 		assert.Equal(t, fit, true, "request %d rejected: %s", i, reason)
 		cd := result[EnflameVGCUDevice][0]
 		assert.NilError(t, dev.AddResourceUsage(pod, du, &cd))

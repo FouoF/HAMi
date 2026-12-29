@@ -216,10 +216,11 @@ func start(ctx context.Context) error {
 	go sher.RegisterFromNodeAnnotations()
 	go sher.WatchAllocateTimeouts()
 	err = sher.Start()
+	defer sher.WaitForInformers()
+	defer sher.Stop()
 	if err != nil {
 		return err
 	}
-	defer sher.Stop()
 	if ctx.Err() != nil {
 		return nil
 	}

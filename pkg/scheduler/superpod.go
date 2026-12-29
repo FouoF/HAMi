@@ -44,6 +44,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/remotegpu"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	schedulerpolicy "github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
@@ -466,7 +467,7 @@ func (s *Scheduler) countFittingPods(
 		for _, ds := range node.Devices.DeviceLists {
 			if ds == nil || ds.Device == nil || !ds.Device.Health ||
 				ds.Device.DeviceVendor != deviceType ||
-				!deviceTypeMatches(ds.Device.Type, deviceType) {
+				!allocator.DeviceTypeMatches(ds.Device.Type, deviceType) {
 				continue
 			}
 			usage := ds.Device
@@ -599,7 +600,7 @@ func countPodsByFit(node *NodeUsage, pod *corev1.Pod, requests device.PodDeviceR
 	}
 	var limit int64
 	for _, entry := range node.Devices.DeviceLists {
-		if entry == nil || entry.Device == nil || entry.Device.DeviceVendor != deviceType || !deviceTypeMatches(entry.Device.Type, deviceType) {
+		if entry == nil || entry.Device == nil || entry.Device.DeviceVendor != deviceType || !allocator.DeviceTypeMatches(entry.Device.Type, deviceType) {
 			continue
 		}
 		dev := entry.Device.DeepCopy()
@@ -628,22 +629,17 @@ func countPodsByFit(node *NodeUsage, pod *corev1.Pod, requests device.PodDeviceR
 		if err != nil {
 			return false
 		}
-		initCount := len(pod.Spec.InitContainers)
-		peak := snapshotPeakUsage(copyNode.Devices)
-		allocs, fit, _ := allocateInitContainers(copyNode, node.Node.Name, requests, pod, nodeInfo, types, sidecarInitIndexes(pod), initCount, peak, weights)
-		if !fit {
+
+		plan, _ := allocator.AllocateInPlace(copyNode, device.NewSchedulingContext(pod, nodeInfo, nil), requests, types, weights)
+		if plan == nil {
 			return false
 		}
-		score := schedulerpolicy.NodeScore{Devices: allocs}
-		if _, fit = allocateAppContainers(&score, copyNode, requests, pod, nodeInfo, types, initCount, node.Node.Name, weights); !fit {
-			return false
-		}
-		applyPeakUsage(copyNode, copyNode, peak)
+		plan.Apply(copyNode)
 		// Fit reads the pods on a card, e.g. their MetaX app class. Without a
 		// UID the copy is another pod to the next one.
 		replica := *pod
 		replica.UID = ""
-		placed := &device.PodInfo{Pod: &replica, NodeID: node.Node.Name, Devices: device.CollapseInitContainerUsage(pod, score.Devices)}
+		placed := &device.PodInfo{Pod: &replica, NodeID: node.Node.Name, Devices: device.CollapseInitContainerUsage(pod, plan.Devices)}
 		for _, ctrDevices := range placed.Devices[deviceType] {
 			for _, d := range ctrDevices {
 				for _, entry := range copyNode.Devices.DeviceLists {
@@ -749,7 +745,7 @@ func podDeviceDemands(pod *corev1.Pod, requests device.PodDeviceRequests) map[st
 	appDemand := make(map[string]devicePodDemand)
 	initDemand := make(map[string]devicePodDemand)
 	persistentSidecars := make(map[string]devicePodDemand)
-	sidecarIndexes := sidecarInitIndexes(pod)
+	sidecarIndexes := allocator.SidecarInitIndexes(pod)
 	for i, containerRequests := range requests {
 		containerDemand := requestDemand(containerRequests)
 		if i >= len(pod.Spec.InitContainers) {

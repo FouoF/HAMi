@@ -593,7 +593,7 @@ func TestFit(t *testing.T) {
 				MemPercentagereq: 101,
 			}
 
-			fit, got, reason := dev.Fit(test.devices, req, pod, nil, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, nil, &device.PodDevices{}), test.devices, req)
 			assert.Equal(t, fit, test.fit)
 			if !test.fit {
 				assert.Assert(t, reason != "")
@@ -619,7 +619,7 @@ func TestFitNilPod(t *testing.T) {
 		Nums: 1, Type: TecoDevice, TotalCoresreq: 2, MemPercentagereq: 101,
 	}
 	fit, got, reason := dev.Fit(
-		[]*device.DeviceUsage{tecoUsage("g0", 4, 0)}, req, nil, nil, &device.PodDevices{})
+		device.NewSchedulingContext(nil, nil, &device.PodDevices{}), []*device.DeviceUsage{tecoUsage("g0", 4, 0)}, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
 	assert.Equal(t, len(got[TecoDevice]), 1)
@@ -852,7 +852,7 @@ func TestFitChecksUUIDBeforeCapacity(t *testing.T) {
 				},
 			}
 			req := device.ContainerDeviceRequest{TotalCoresreq: 1, Type: TecoCommonWord}
-			fit, _, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, fit, false)
 			assert.Equal(t, reason, tc.wantReason)
 		})

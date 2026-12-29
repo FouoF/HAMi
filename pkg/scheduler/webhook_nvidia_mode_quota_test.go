@@ -169,7 +169,7 @@ func TestWebhookNvidiaCoreQuotaByMode(t *testing.T) {
 					var devs device.ContainerDevices
 					if fit && request.Nums > 0 {
 						var got map[string]device.ContainerDevices
-						fit, got, reason = nv.Fit([]*device.DeviceUsage{gpu}, request, pod, &device.NodeInfo{}, &allocated)
+						fit, got, reason = nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), []*device.DeviceUsage{gpu}, request)
 						if fit {
 							devs = got[nvidia.NvidiaGPUDevice]
 							if err := nv.AddResourceUsage(pod, gpu, &devs[0]); err != nil {

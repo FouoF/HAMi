@@ -31,6 +31,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/awsneuron"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/tecorigin"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -59,7 +60,7 @@ func TestSuperpodNeuronCoreCapacity(t *testing.T) {
 	node := &NodeUsage{Node: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{util.SuperPodIDLabel: "sp"}}}, Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{Device: card}}}}
 	requests := device.PodDeviceRequests{{awsneuron.AWSNeuronDevice: request}}
 
-	if fit, _, _ := backend.Fit([]*device.DeviceUsage{card}, request, pod, nil, nil); !fit {
+	if fit, _, _ := backend.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{card}, request); !fit {
 		t.Fatal("one two-core workload should fit")
 	}
 	capacity := (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64)
@@ -116,7 +117,7 @@ func TestSuperpodCapacityMultiCardCoreRequests(t *testing.T) {
 					t.Fatal(err)
 				}
 				info := &device.NodeInfo{ID: tc.node.Name, Node: tc.node, Devices: map[string][]device.DeviceInfo{vendor: registered}}
-				node := buildNodeUsage(info, pod)
+				node := allocator.BuildNodeUsage(info, pod)
 				candidates := make([]*device.DeviceUsage, 0, 2)
 				for i, d := range node.Devices.DeviceLists {
 					d.Device.Usedcores = scenario.used[i]
@@ -125,7 +126,7 @@ func TestSuperpodCapacityMultiCardCoreRequests(t *testing.T) {
 					}
 					candidates = append(candidates, d.Device)
 				}
-				fit, placed, reason := tc.backend.Fit(candidates, request, pod, info, &device.PodDevices{})
+				fit, placed, reason := tc.backend.Fit(device.NewSchedulingContext(pod, info, &device.PodDevices{}), candidates, request)
 				if fit != (scenario.want > 0) || len(placed[vendor]) != scenario.cards {
 					t.Fatalf("backend fit = %v allocations = %v reason = %s", fit, placed, reason)
 				}
@@ -216,7 +217,7 @@ func TestMaskCapacityReplayCopiesOnlyDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node := buildNodeUsage(&device.NodeInfo{ID: n.Name, Node: n, Devices: map[string][]device.DeviceInfo{vendor: registered}}, pod)
+	node := allocator.BuildNodeUsage(&device.NodeInfo{ID: n.Name, Node: n, Devices: map[string][]device.DeviceInfo{vendor: registered}}, pod)
 	requests := device.PodDeviceRequests{{vendor: request}}
 	var got int64
 	allocs := testing.AllocsPerRun(5, func() {
@@ -336,12 +337,12 @@ func TestSuperpodNeuronWholeDeviceCapacity(t *testing.T) {
 
 	// Verify real backend Fit + AddResourceUsage on a clone: 1st succeeds, 2nd fails.
 	clonedDevices := []*device.DeviceUsage{node.Devices.DeviceLists[0].Device.DeepCopy()}
-	fit1, devs1, reason1 := backend.Fit(clonedDevices, req, pod, node.NodeInfo, &device.PodDevices{})
+	fit1, devs1, reason1 := backend.Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), clonedDevices, req)
 	assert.Assert(t, fit1, "first whole-device Fit should succeed: %s", reason1)
 	assert.Equal(t, 1, len(devs1[awsneuron.AWSNeuronDevice]))
 	assert.NilError(t, backend.AddResourceUsage(pod, clonedDevices[0], &devs1[awsneuron.AWSNeuronDevice][0]))
 
-	fit2, _, _ := backend.Fit(clonedDevices, req, pod, node.NodeInfo, &device.PodDevices{})
+	fit2, _, _ := backend.Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), clonedDevices, req)
 	assert.Assert(t, !fit2, "second whole-device Fit on the same device must fail")
 
 	beforeUsage := snapshotNeuronUsage(node)
@@ -374,11 +375,7 @@ func TestSuperpodNeuronWholeDevicePartiallyOccupied(t *testing.T) {
 	existingReqs, err := device.Resourcereqs(existingPod)
 	assert.NilError(t, err)
 	fitExisting, existingDevs, reason := backend.Fit(
-		[]*device.DeviceUsage{node.Devices.DeviceLists[0].Device},
-		existingReqs[0][awsneuron.AWSNeuronDevice],
-		existingPod,
-		node.NodeInfo,
-		&device.PodDevices{},
+		device.NewSchedulingContext(existingPod, node.NodeInfo, &device.PodDevices{}), []*device.DeviceUsage{node.Devices.DeviceLists[0].Device}, existingReqs[0][awsneuron.AWSNeuronDevice],
 	)
 	assert.Assert(t, fitExisting, "%s", reason)
 	assert.NilError(t, backend.AddResourceUsage(existingPod, node.Devices.DeviceLists[0].Device, &existingDevs[awsneuron.AWSNeuronDevice][0]))
@@ -388,11 +385,7 @@ func TestSuperpodNeuronWholeDevicePartiallyOccupied(t *testing.T) {
 	assert.NilError(t, err)
 
 	fitWhole, _, _ := backend.Fit(
-		[]*device.DeviceUsage{node.Devices.DeviceLists[0].Device.DeepCopy()},
-		wholeReqs[0][awsneuron.AWSNeuronDevice],
-		wholePod,
-		node.NodeInfo,
-		&device.PodDevices{},
+		device.NewSchedulingContext(wholePod, node.NodeInfo, &device.PodDevices{}), []*device.DeviceUsage{node.Devices.DeviceLists[0].Device.DeepCopy()}, wholeReqs[0][awsneuron.AWSNeuronDevice],
 	)
 	assert.Assert(t, !fitWhole, "whole-device Fit on partially occupied device must fail")
 
@@ -442,7 +435,7 @@ func TestSuperpodNeuronWholeDeviceUnhealthyAlignment(t *testing.T) {
 	requests, err := device.Resourcereqs(pod)
 	assert.NilError(t, err)
 
-	fit, _, _ := backend.Fit(getNodeResources(*node, awsneuron.AWSNeuronDevice), requests[0][awsneuron.AWSNeuronDevice], pod, node.NodeInfo, &device.PodDevices{})
+	fit, _, _ := backend.Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), allocator.GetNodeResources(*node, awsneuron.AWSNeuronDevice), requests[0][awsneuron.AWSNeuronDevice])
 	assert.Assert(t, !fit, "real Fit must reject 4-device request when each aligned group has an unhealthy device")
 
 	got := (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64)

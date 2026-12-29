@@ -315,7 +315,7 @@ func TestCountFittingPodsFollowsDeviceAnnotations(t *testing.T) {
 			requests, err := device.Resourcereqs(pod)
 			assert.NilError(t, err)
 
-			fit, _, reason := device.GetDevices()[tc.vendor].Fit([]*device.DeviceUsage{card}, requests[0][tc.vendor], pod, node.NodeInfo, &device.PodDevices{})
+			fit, _, reason := device.GetDevices()[tc.vendor].Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), []*device.DeviceUsage{card}, requests[0][tc.vendor])
 			assert.Equal(t, fit, tc.want, reason)
 			got := (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64)
 			assert.Equal(t, got > 0, tc.want)

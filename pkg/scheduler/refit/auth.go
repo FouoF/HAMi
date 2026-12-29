@@ -14,25 +14,27 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package scheduler
+package refit
 
 import (
 	"context"
 	"fmt"
 
+	"k8s.io/client-go/kubernetes"
+	corelisters "k8s.io/client-go/listers/core/v1"
+
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
-	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
 
 // Bound service account tokens carry the pod they were minted for in these
 // well-known Extra keys. They are only populated for bound/projected tokens,
 // which every pod gets by default since Kubernetes 1.21.
 const (
-	boundPodNameExtraKey = "authentication.kubernetes.io/pod-name"
-	boundPodUIDExtraKey  = "authentication.kubernetes.io/pod-uid"
+	BoundPodNameExtraKey = "authentication.kubernetes.io/pod-name"
+	BoundPodUIDExtraKey  = "authentication.kubernetes.io/pod-uid"
 )
 
 // authenticateRefitCaller verifies that token is a live, bound ServiceAccount
@@ -41,12 +43,12 @@ const (
 // on nodeName. Without this, any in-cluster caller that can reach the
 // scheduler Service could ask it to move another pod's device allocation.
 // See issue #2878.
-func (s *Scheduler) authenticateRefitCaller(ctx context.Context, token, nodeName string) error {
+func Authenticate(ctx context.Context, api kubernetes.Interface, pods corelisters.PodLister, token, nodeName string) error {
 	if token == "" {
 		return fmt.Errorf("no caller credentials presented")
 	}
 
-	review, err := client.GetClient().AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
+	review, err := api.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token},
 	}, metav1.CreateOptions{})
 	if err != nil {
@@ -61,13 +63,13 @@ func (s *Scheduler) authenticateRefitCaller(ctx context.Context, token, nodeName
 		return fmt.Errorf("caller %q is not the device-plugin service account", review.Status.User.Username)
 	}
 
-	podName := firstExtraValue(review.Status.User.Extra, boundPodNameExtraKey)
-	podUID := firstExtraValue(review.Status.User.Extra, boundPodUIDExtraKey)
+	podName := firstExtraValue(review.Status.User.Extra, BoundPodNameExtraKey)
+	podUID := firstExtraValue(review.Status.User.Extra, BoundPodUIDExtraKey)
 	if podName == "" || podUID == "" {
 		return fmt.Errorf("token is not a bound pod service account token")
 	}
 
-	pod, err := s.podLister.Pods(config.DevicePluginNamespace).Get(podName)
+	pod, err := pods.Pods(config.DevicePluginNamespace).Get(podName)
 	if err != nil {
 		return fmt.Errorf("cannot look up caller pod %s/%s: %w", config.DevicePluginNamespace, podName, err)
 	}

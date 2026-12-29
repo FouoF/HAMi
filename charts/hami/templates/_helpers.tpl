@@ -557,7 +557,7 @@ is not hcu. Any other explicit value is kept.
     {{- fail "devicePlugin.numaRefit.enabled requires caFile, caSecret, schedulerEndpoint, or chart-managed scheduler TLS" -}}
   {{- end -}}
 {{- end -}}
-{{- if and .Values.scheduler.kubeScheduler.enabled .Values.scheduler.preemption.enabled -}}
+{{- if and (ne .Values.scheduler.mode "framework") .Values.scheduler.kubeScheduler.enabled .Values.scheduler.preemption.enabled -}}
   {{- $version := include "hami-vgpu.kubeSchedulerVersion" . -}}
   {{- $parts := splitList "." $version -}}
   {{- $major := index $parts 0 | int -}}

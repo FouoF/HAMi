@@ -42,7 +42,7 @@ else
   lint_bin="${lint_dir}/golangci-lint"
 fi
 
-if "${lint_bin}" run -v; then
+if "${lint_bin}" run -v && (cd cmd/scheduler-framework && "${lint_bin}" run -v); then
   echo 'Congratulations!  All Go source files have passed staticcheck.'
 else
   echo # print one empty line, separate from warning messages.

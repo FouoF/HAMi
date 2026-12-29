@@ -29,14 +29,14 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/klog/v2"
 )
 
 const (
@@ -899,7 +899,11 @@ func (npu *Devices) PodAcceptsDevice(pod *corev1.Pod, dev *device.DeviceUsage) b
 	return device.CheckUUID(pod.GetAnnotations(), dev.ID, npu.useUUIDAnno, npu.noUseUUIDAnno, npu.CommonWord())
 }
 
-func (npu *Devices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (npu *Devices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	nodeInfo := sched.NodeInfo
+	allocated := sched.Allocated
+
 	k := request
 	originReq := k.Nums
 	prevnuma := -1
@@ -1062,7 +1066,7 @@ func (npu *Devices) Fit(devices []*device.DeviceUsage, request device.ContainerD
 		if needTopology || pair910C {
 			tentative = nil
 		}
-		if !device.FitPodQuota(pod, allocated, k.Type, tentative, device.ContainerDevice{
+		if !sched.FitPodQuota(k.Type, tentative, device.ContainerDevice{
 			UUID: dev.ID, Type: k.Type, Usedmem: memreq, Usedcores: k.Coresreq,
 		}) {
 			reason[common.ResourceQuotaNotFit]++
@@ -1149,7 +1153,7 @@ func (npu *Devices) Fit(devices []*device.DeviceUsage, request device.ContainerD
 
 	// Each selected card fits the quota on its own; the set must fit together.
 	selectedFitQuota := func() bool {
-		if device.FitPodQuota(pod, allocated, k.Type, tmpDevs[k.Type]) {
+		if sched.FitPodQuota(k.Type, tmpDevs[k.Type]) {
 			return true
 		}
 		reason[common.ResourceQuotaNotFit] += len(tmpDevs[k.Type])

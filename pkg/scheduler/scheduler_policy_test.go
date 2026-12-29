@@ -25,6 +25,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -102,7 +103,7 @@ func placeWithPolicy(t *testing.T, annotationValue, clusterDefault string) strin
 	}
 	devinput := &device.PodDevices{}
 
-	fit, reason := fitInDevices(node, requests, task, nil, devinput, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(node, requests, task, nil, devinput, util.DefaultDeviceScoringWeights())
 	assert.Assert(t, fit, "expected the pod to fit; reason=%s", reason)
 
 	containers := (*devinput)[nvidia.NvidiaGPUDevice]

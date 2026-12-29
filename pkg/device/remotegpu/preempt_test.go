@@ -51,7 +51,7 @@ func TestAssumeGone_FreesOnlyTheVictimsForOneTrial(t *testing.T) {
 		dev.pool.fetchedAt = time.Time{}
 		dev.pool.snapshot(context.Background())
 		// The node usage of a trial has no victims in it.
-		ok, _, _ := dev.Fit([]*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0), pod, nil, &device.PodDevices{})
+		ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, nil, &device.PodDevices{}), []*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0))
 		return ok
 	}
 	assert.Assert(t, !fits(trial), "the victim holds the card")

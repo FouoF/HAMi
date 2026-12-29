@@ -3277,7 +3277,7 @@ func TestDevices_Fit(t *testing.T) {
 						},
 					},
 				}
-				fit, result, reason := dev.Fit(test.devices, test.request, pod, nodeInfo, allocated)
+				fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, allocated), test.devices, test.request)
 				if fit != test.wantFit {
 					t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 				}
@@ -3348,7 +3348,7 @@ func TestDevices_Fit_TemplateModeGlobalVNPUMode(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{Annotations: test.nodeAnnotation},
 				},
 			}
-			fit, _, reason := dev.Fit(devices, request, pod, nodeInfo, &device.PodDevices{})
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, request)
 			assert.Equal(t, fit, test.wantFit)
 			assert.Equal(t, reason, test.wantReason)
 		})
@@ -3407,7 +3407,7 @@ func TestDevices_ModeAgnosticMemoryIsResolvedPerCandidateNode(t *testing.T) {
 	}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 	templateNode := &device.NodeInfo{Node: &corev1.Node{}}
-	fit, allocation, reason := dev.Fit(devices, request, pod, templateNode, &device.PodDevices{})
+	fit, allocation, reason := dev.Fit(device.NewSchedulingContext(pod, templateNode, &device.PodDevices{}), devices, request)
 	assert.Assert(t, fit, reason)
 	assert.Equal(t, allocation[dev.CommonWord()][0].Usedmem, int64(16384))
 	templateAllocation := allocation
@@ -3417,7 +3417,7 @@ func TestDevices_ModeAgnosticMemoryIsResolvedPerCandidateNode(t *testing.T) {
 	hamiCoreNode := &device.NodeInfo{Node: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 		VNPUNodeSelectorAnnotation: "true",
 	}}}}
-	fit, allocation, reason = dev.Fit(devices, request, pod, hamiCoreNode, &device.PodDevices{})
+	fit, allocation, reason = dev.Fit(device.NewSchedulingContext(pod, hamiCoreNode, &device.PodDevices{}), devices, request)
 	assert.Assert(t, fit, reason)
 	assert.Equal(t, allocation[dev.CommonWord()][0].Usedmem, int64(10000))
 	hamiCoreAllocation := allocation
@@ -3444,7 +3444,7 @@ func TestDevices_ModeAgnosticMemoryIsResolvedPerCandidateNode(t *testing.T) {
 				ID: "dev-1", Type: dev.CommonWord(), Index: 1, Count: 1,
 				Totalmem: 16384, Totalcore: 100, Health: true,
 			})
-			fit, result, reason := dev.Fit(multiDevices, multiRequest, pod, test.node, &device.PodDevices{})
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, test.node, &device.PodDevices{}), multiDevices, multiRequest)
 			assert.Equal(t, fit, test.want, reason)
 			assert.Equal(t, reason, test.wantReason)
 			if test.want {
@@ -3463,7 +3463,7 @@ func TestDevices_ModeAgnosticMemoryIsResolvedPerCandidateNode(t *testing.T) {
 	emptyTemplateDev := &Devices{config: VNPUConfig{
 		CommonWord: dev.CommonWord(), MemoryAllocatable: 16384, MemoryCapacity: 16384,
 	}}
-	fit, emptyTemplateAllocation, reason := emptyTemplateDev.Fit(devices, request, pod, templateNode, &device.PodDevices{})
+	fit, emptyTemplateAllocation, reason := emptyTemplateDev.Fit(device.NewSchedulingContext(pod, templateNode, &device.PodDevices{}), devices, request)
 	assert.Assert(t, fit, reason)
 	assert.Equal(t, emptyTemplateAllocation[dev.CommonWord()][0].Usedmem, int64(16384))
 
@@ -3523,7 +3523,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
 		req30 := req
 		req30.Coresreq = 30
-		fit, result, reason := dev.Fit([]*device.DeviceUsage{&c}, req30, pod, nodeInfo, &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, req30)
 		if !fit {
 			t.Fatalf("expected admit against 100-point budget, got reason=%s", reason)
 		}
@@ -3551,7 +3551,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 		c.Totalcore = infos[0].Devcore
 		req30 := req
 		req30.Coresreq = 30
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{&c}, req30, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, req30)
 		if !fit {
 			t.Fatalf("expected admit after inventory remap 20->100, got reason=%s", reason)
 		}
@@ -3560,7 +3560,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 		c := base
 		c.Totalcore = 100
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{&c}, req, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, req)
 		if fit {
 			t.Fatalf("expected reject at 110>100, got fit reason=%s", reason)
 		}
@@ -3572,7 +3572,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 		c := base
 		c.Totalcore = 100
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{&c}, req, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, req)
 		if fit {
 			t.Fatalf("expected reject at 110>100, got fit reason=%s", reason)
 		}
@@ -3584,7 +3584,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 		c := base
 		c.Totalcore = 150
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, result, reason := dev.Fit([]*device.DeviceUsage{&c}, req, pod, nodeInfo, &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, req)
 		if !fit {
 			t.Fatalf("expected admit at 110<=150, got reason=%s", reason)
 		}
@@ -3605,7 +3605,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 			Memreq: 1024, MemPercentagereq: 0, Coresreq: 0,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(full, zeroCore, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), full, zeroCore)
 		if fit {
 			t.Fatalf("expected a full card to reject the request")
 		}
@@ -3626,7 +3626,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 			Memreq: 8192, MemPercentagereq: 0, Coresreq: 50,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(partial, share, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), partial, share)
 		if !fit {
 			t.Fatalf("expected 60+50 to fit a 150 budget, got reason=%s", reason)
 		}
@@ -3647,7 +3647,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 			Memreq: 1024, MemPercentagereq: 0, Coresreq: 0,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(exclusive, zeroCore, legacyPod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(legacyPod, nodeInfo, &device.PodDevices{}), exclusive, zeroCore)
 		if fit {
 			t.Fatalf("expected exclusive occupant to reject a legacy vNPU pod, got reason=%s", reason)
 		}
@@ -3668,7 +3668,7 @@ func TestDevices_Fit_HamiCoreOversell(t *testing.T) {
 			Memreq: 8192, MemPercentagereq: 0, Coresreq: 50,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(exclusive, share, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), exclusive, share)
 		if fit {
 			t.Fatalf("expected exclusive occupant to reject 50-core share, got reason=%s", reason)
 		}
@@ -3711,7 +3711,7 @@ func TestDevices_Fit_HamiCoreMemoryOversell(t *testing.T) {
 			Health: true,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{&c}, share, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, share)
 		if fit {
 			t.Fatalf("expected reject at 65536+32768>65536, got reason=%s", reason)
 		}
@@ -3728,7 +3728,7 @@ func TestDevices_Fit_HamiCoreMemoryOversell(t *testing.T) {
 			Health: true,
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, result, reason := dev.Fit([]*device.DeviceUsage{&c}, share, pod, nodeInfo, &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, share)
 		if !fit {
 			t.Fatalf("expected admit at 65536+32768<=98304, got reason=%s", reason)
 		}
@@ -3747,7 +3747,7 @@ func TestDevices_Fit_HamiCoreMemoryOversell(t *testing.T) {
 		over := share
 		over.Memreq = 40000
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{&c}, over, pod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{&c}, over)
 		if fit {
 			t.Fatalf("expected reject at 65536+40000>98304, got reason=%s", reason)
 		}
@@ -3905,7 +3905,7 @@ func TestDevices_Fit_910C(t *testing.T) {
 						},
 					},
 				}
-				fit, result, reason := dev.Fit(test.devices, test.request, pod, nodeInfo, allocated)
+				fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, allocated), test.devices, test.request)
 				klog.Infof("Result>>>> %d Ascend device plugins: %+v", len(result), result)
 				if fit != test.wantFit {
 					t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
@@ -4144,7 +4144,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, ok, tt.wantOk)
 		})
 	}
@@ -4156,7 +4156,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1000,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -4171,7 +4171,7 @@ func TestFit_CoresValidation(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -4257,7 +4257,7 @@ func TestDevices_Fit_HamiCoreOversellInitContainerExclusivity(t *testing.T) {
 		}
 
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share, hamiCorePod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{held}, share)
 		if fit {
 			t.Fatalf("expected the exclusive init reservation to reject a 50-core share")
 		}
@@ -4289,7 +4289,7 @@ func TestDevices_Fit_HamiCoreOversellInitContainerExclusivity(t *testing.T) {
 		}
 
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{shared}, share, hamiCorePod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{shared}, share)
 		if !fit {
 			t.Fatalf("expected 50+50+50 to fit a 150 budget, got reason=%s", reason)
 		}
@@ -4366,7 +4366,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 		}
 
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share50, hamiCorePod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{held}, share50)
 		if fit {
 			t.Fatalf("expected B to be rejected after A already holds 100")
 		}
@@ -4387,7 +4387,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 		applyUsage(held, &device.PodInfo{Pod: tenantB, NodeID: "node1", Devices: collapsedOn(tenantB, 50)})
 
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share50, hamiCorePod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{held}, share50)
 		if !fit {
 			t.Fatalf("expected A's first 50 to fit beside B, got reason=%s", reason)
 		}
@@ -4403,7 +4403,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 				{{UUID: "dev-0", Type: "Ascend910B3", Usedmem: 4096, Usedcores: 50}},
 			},
 		}
-		fit, _, reason = dev.Fit([]*device.DeviceUsage{held}, share50, hamiCorePod, nodeInfo, allocated)
+		fit, _, reason = dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, allocated), []*device.DeviceUsage{held}, share50)
 		if fit {
 			t.Fatalf("expected A's second 50 to be exclusive against B")
 		}
@@ -4424,7 +4424,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 			},
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share50, hamiCorePod, nodeInfo, allocated)
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, allocated), []*device.DeviceUsage{held}, share50)
 		if !fit {
 			t.Fatalf("expected the same pod's second 50 to fit, got reason=%s", reason)
 		}
@@ -4445,7 +4445,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 			},
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share50, hamiCorePod, nodeInfo, allocated)
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, allocated), []*device.DeviceUsage{held}, share50)
 		if !fit {
 			t.Fatalf("expected same-pod in-flight 50+50 to fit, got reason=%s", reason)
 		}
@@ -4464,7 +4464,7 @@ func TestDevices_Fit_HamiCoreOversellIncomingPodTotalExclusivity(t *testing.T) {
 			applyUsage(shared, &device.PodInfo{Pod: tenant, NodeID: "node1", Devices: collapsedOn(tenant, 50)})
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{shared}, share50, hamiCorePod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(hamiCorePod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{shared}, share50)
 		if !fit {
 			t.Fatalf("expected 50+50+50 to fit a 150 budget, got reason=%s", reason)
 		}
@@ -4548,10 +4548,10 @@ func TestDevices_Fit_HamiCoreOversellSequentialInitConcurrency(t *testing.T) {
 			},
 		}
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{{
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &allocated), []*device.DeviceUsage{{
 			ID: "dev-0", Index: 0, Type: "Ascend910B3",
 			Count: 8, Totalmem: 65536, Totalcore: 150, Health: true,
-		}}, share, pod, nodeInfo, &allocated)
+		}}, share)
 		if !fit {
 			t.Fatalf("exited init containers must not block the app container, got reason=%s", reason)
 		}
@@ -4630,7 +4630,7 @@ func TestDevices_Fit_HamiCoreOversellSequentialInitConcurrency(t *testing.T) {
 		}
 		applyTenant(held, 50)
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share, pod, nodeInfo, &allocated)
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &allocated), []*device.DeviceUsage{held}, share)
 		if fit {
 			t.Fatalf("sidecar 50 + app 50 must not share with another tenant")
 		}
@@ -4659,7 +4659,7 @@ func TestDevices_Fit_HamiCoreOversellSequentialInitConcurrency(t *testing.T) {
 		}
 		applyTenant(held, 50)
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit([]*device.DeviceUsage{held}, share, pod, nodeInfo, &allocated)
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &allocated), []*device.DeviceUsage{held}, share)
 		if !fit {
 			t.Fatalf("exited sequential inits must not make the pod exclusive, got reason=%s", reason)
 		}
@@ -4704,7 +4704,7 @@ func TestDevices_Fit_HamiCoreOversellLegacyFullCore(t *testing.T) {
 	// why the exclusivity guard was never exercised on the base budget.
 	t.Run("advertised 100 rejects a legacy full-core request on capacity", func(t *testing.T) {
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(partial(100), fullCore, legacyPod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(legacyPod, nodeInfo, &device.PodDevices{}), partial(100), fullCore)
 		if fit {
 			t.Fatalf("expected a partially used card to reject a full-core request")
 		}
@@ -4715,7 +4715,7 @@ func TestDevices_Fit_HamiCoreOversellLegacyFullCore(t *testing.T) {
 
 	t.Run("advertised 150 still rejects a legacy full-core request", func(t *testing.T) {
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
-		fit, _, reason := dev.Fit(partial(150), fullCore, legacyPod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(legacyPod, nodeInfo, &device.PodDevices{}), partial(150), fullCore)
 		if fit {
 			t.Fatalf("expected oversell to keep a full-core request exclusive")
 		}
@@ -4728,7 +4728,7 @@ func TestDevices_Fit_HamiCoreOversellLegacyFullCore(t *testing.T) {
 		dev := InitDevices(VNPUs{HamiVnpuCore: true, Configs: cfg})[0]
 		share := fullCore
 		share.Coresreq = 50
-		fit, _, reason := dev.Fit(partial(150), share, legacyPod, nodeInfo, &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(legacyPod, nodeInfo, &device.PodDevices{}), partial(150), share)
 		if !fit {
 			t.Fatalf("expected 50+50 to fit a 150 budget, got reason=%s", reason)
 		}

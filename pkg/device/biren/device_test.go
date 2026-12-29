@@ -913,7 +913,7 @@ func TestDevices_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if fit != test.wantFit {
 				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 			}
@@ -1015,7 +1015,7 @@ func TestFit_CardTypeAnnotations(t *testing.T) {
 
 	t.Run("use-biren selects matching card", func(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1", Annotations: map[string]string{BirenInUse: "BR104"}}}
-		ok, alloc, reason := dev.Fit(devices, req, pod, nil, nil)
+		ok, alloc, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, req)
 		assert.Assert(t, ok, reason)
 		assert.Equal(t, len(alloc[BirenDevice]), 1)
 		assert.Equal(t, alloc[BirenDevice][0].UUID, "br-0")
@@ -1023,7 +1023,7 @@ func TestFit_CardTypeAnnotations(t *testing.T) {
 
 	t.Run("nouse-biren excludes matching card", func(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p2", Annotations: map[string]string{BirenNoUse: "BR100"}}}
-		ok, alloc, reason := dev.Fit(devices, req, pod, nil, nil)
+		ok, alloc, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, req)
 		assert.Assert(t, ok, reason)
 		assert.Equal(t, len(alloc[BirenDevice]), 1)
 		assert.Equal(t, alloc[BirenDevice][0].UUID, "br-0")
@@ -1031,7 +1031,7 @@ func TestFit_CardTypeAnnotations(t *testing.T) {
 
 	t.Run("unmatched use-biren rejects node with CardTypeMismatch", func(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p3", Annotations: map[string]string{BirenInUse: "BR999"}}}
-		ok, _, reason := dev.Fit(devices, req, pod, nil, nil)
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, req)
 		assert.Assert(t, !ok)
 		assert.Equal(t, reason, "2/2 CardTypeMismatch")
 	})

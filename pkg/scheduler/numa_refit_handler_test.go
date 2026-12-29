@@ -46,6 +46,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/enflame"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/refit"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
@@ -177,8 +178,8 @@ func tokenReviewStatusFor(token string) authenticationv1.TokenReviewStatus {
 			User: authenticationv1.UserInfo{
 				Username: expectedRefitCallerUsername,
 				Extra: map[string]authenticationv1.ExtraValue{
-					boundPodNameExtraKey: {callerPodName},
-					boundPodUIDExtraKey:  {callerPodUID},
+					refit.BoundPodNameExtraKey: {callerPodName},
+					refit.BoundPodUIDExtraKey:  {callerPodUID},
 				},
 			},
 		}
@@ -188,8 +189,8 @@ func tokenReviewStatusFor(token string) authenticationv1.TokenReviewStatus {
 			User: authenticationv1.UserInfo{
 				Username: expectedRefitCallerUsername,
 				Extra: map[string]authenticationv1.ExtraValue{
-					boundPodNameExtraKey: {callerPodWrongNodeName},
-					boundPodUIDExtraKey:  {callerPodWrongNodeUID},
+					refit.BoundPodNameExtraKey: {callerPodWrongNodeName},
+					refit.BoundPodUIDExtraKey:  {callerPodWrongNodeUID},
 				},
 			},
 		}
@@ -667,7 +668,7 @@ func TestRefitNumaAllocationUnmatchedAllowedSet(t *testing.T) {
 	response := s.RefitNumaAllocation(context.Background(), refitTestRequestFor("GPU-a-0", "GPU-a-1"), validRefitToken)
 
 	assert.Equal(t, response.Succeeded, false)
-	assert.Assert(t, strings.Contains(response.FailureReason, AllowedSetUnmatched), "reason: %s", response.FailureReason)
+	assert.Assert(t, strings.Contains(response.FailureReason, refit.AllowedSetUnmatched), "reason: %s", response.FailureReason)
 }
 
 func TestRefitNumaAllocationPatchFailureLeavesStateUntouched(t *testing.T) {

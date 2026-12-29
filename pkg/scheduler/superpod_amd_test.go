@@ -29,6 +29,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/amd"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
@@ -123,13 +124,13 @@ func TestCountFittingPodsMatchesAMDFit(t *testing.T) {
 			pod := amdPod(tc.limits)
 			requests, err := device.Resourcereqs(pod)
 			assert.NilError(t, err)
-			node := buildNodeUsage(info, pod)
+			node := allocator.BuildNodeUsage(info, pod)
 			got := (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64)
 
 			card := node.Devices.DeviceLists[0].Device
 			var placed int64
 			for {
-				ok, devs, _ := backend.Fit([]*device.DeviceUsage{card}, requests[0][amd.AMDDevice], pod, info, &device.PodDevices{})
+				ok, devs, _ := backend.Fit(device.NewSchedulingContext(pod, info, &device.PodDevices{}), []*device.DeviceUsage{card}, requests[0][amd.AMDDevice])
 				if !ok {
 					break
 				}
@@ -168,7 +169,7 @@ func TestCountFittingPodsAMDMixedContainers(t *testing.T) {
 			}
 			requests, err := device.Resourcereqs(pod)
 			assert.NilError(t, err)
-			node := buildNodeUsage(info, pod)
+			node := allocator.BuildNodeUsage(info, pod)
 			card := node.Devices.DeviceLists[0].Device
 			card.Used, card.Usedcores, card.Usedmem = 1, 24, 1000
 			assert.Equal(t, (&Scheduler{}).countFittingPods(node, pod, requests, math.MaxInt64), tc.want)

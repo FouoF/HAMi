@@ -120,7 +120,7 @@ func TestRegisterTopologyRefreshAffectsPlacement(t *testing.T) {
 		t.Helper()
 		cached, err := s.GetNode(node.Name)
 		require.NoError(t, err)
-		fit, result, reason := nv.Fit(usage, device.ContainerDeviceRequest{Nums: 2, Memreq: 100, Coresreq: 10, Type: nvidia.NvidiaGPUDevice}, pod, cached, &device.PodDevices{})
+		fit, result, reason := nv.Fit(device.NewSchedulingContext(pod, cached, &device.PodDevices{}), usage, device.ContainerDeviceRequest{Nums: 2, Memreq: 100, Coresreq: 10, Type: nvidia.NvidiaGPUDevice})
 		require.True(t, fit, reason)
 		var ids []string
 		for _, d := range result[nvidia.NvidiaGPUDevice] {

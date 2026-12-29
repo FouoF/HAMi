@@ -41,6 +41,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/remotegpu"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
@@ -360,11 +361,11 @@ func TestRemoteGPU_SlowBindKeepsTheCard(t *testing.T) {
 	})
 }
 
-// These tests drive the real scoring path (buildNodeUsage -> calcScore ->
-// fitInDevices -> Fit -> AddResourceUsage) with only the apiserver faked, so
+// These tests drive the real scoring path (allocator.BuildNodeUsage -> calcScore ->
+// allocator.FitInDevices -> Fit -> AddResourceUsage) with only the apiserver faked, so
 // they cover the seams a package-local unit test cannot: DeviceVendor keying,
-// request-type matching in getNodeResources, the DevicesMap lookup in
-// fitInDevices, and the device-ID round trip after Fit.
+// request-type matching in allocator.GetNodeResources, the DevicesMap lookup in
+// allocator.FitInDevices, and the device-ID round trip after Fit.
 
 func setupRemoteGPUScheduler(t *testing.T, objects ...runtime.Object) *remotegpu.RemoteGPUDevices {
 	t.Helper()
@@ -470,7 +471,7 @@ func nodeUsageFor(t *testing.T, dev *remotegpu.RemoteGPUDevices, node *corev1.No
 	for _, info := range infos {
 		nodeInfo.Devices[info.DeviceVendor] = append(nodeInfo.Devices[info.DeviceVendor], *info)
 	}
-	return buildNodeUsage(nodeInfo, task)
+	return allocator.BuildNodeUsage(nodeInfo, task)
 }
 
 // remoteGPUBindScheduler wires the same caches Bind uses in production. The

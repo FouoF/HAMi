@@ -18,7 +18,6 @@ package scheduler
 import (
 	"fmt"
 	"maps"
-	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -31,8 +30,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/awsneuron"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
-	"github.com/Project-HAMi/HAMi/pkg/device/hygon"
-	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -51,160 +49,8 @@ func viewStatus(usage NodeUsage) {
 	}
 }
 
-// deviceTypeMatches preserves HAMi's case-insensitive substring matching for
-// mapping a registered request type to the corresponding node devices.
-// Hygon keeps the request type "HCU" so existing allocation records stay on
-// that device id. Prefixed models match the configured prefix.
-func deviceTypeMatches(availableType, requestedType string) bool {
-	if hygon.IsHygonRequest(requestedType) {
-		return hygon.ModelMatchesPrefix(availableType)
-	}
-	return strings.Contains(strings.ToLower(availableType), strings.ToLower(requestedType))
-}
-
-func getNodeResources(list NodeUsage, t string) []*device.DeviceUsage {
-	l := []*device.DeviceUsage{}
-	for _, val := range list.Devices.DeviceLists {
-		// One model name can contain another, like MR-V100 and MR-V100A.
-		if val.Device.DeviceVendor != "" && val.Device.DeviceVendor != t {
-			continue
-		}
-		if deviceTypeMatches(val.Device.Type, t) {
-			l = append(l, val.Device)
-		}
-	}
-	return l
-}
-
-// Device IDs come from independent vendor registrations and are only unique
-// within a backend. Keep the vendor in every scheduler lookup and usage key.
-type deviceKey struct {
-	vendor string
-	id     string
-}
-
-func keyForDevice(d *device.DeviceUsage) deviceKey {
-	vendor := d.DeviceVendor
-	if vendor == "" {
-		vendor = d.Type // Older node records may omit devicevendor.
-	}
-	return deviceKey{vendor: vendor, id: d.ID}
-}
-
-func matchesDevice(d *device.DeviceUsage, vendor, id string) bool {
-	if d.ID != id {
-		return false
-	}
-	if d.DeviceVendor != "" {
-		return d.DeviceVendor == vendor
-	}
-	return deviceTypeMatches(d.Type, vendor)
-}
-
-func isMIGRequest(request device.ContainerDeviceRequest, devices []*device.DeviceUsage, pod *corev1.Pod) bool {
-	if request.Type != nvidia.NvidiaGPUDevice {
-		return false
-	}
-	if pod != nil {
-		if !nvidia.AllowsOperatingMode(pod.GetAnnotations(), nvidia.MigMode) {
-			return false
-		}
-	}
-	for _, dev := range devices {
-		if dev.Mode == nvidia.MigMode {
-			return true
-		}
-	}
-	return false
-}
-
-func nodeDeviceBaseTypes(list policy.DeviceUsageList) map[string]struct{} {
-	types := make(map[string]struct{})
-	for _, dl := range list.DeviceLists {
-		if dl.Device != nil {
-			types[dl.Device.Type] = struct{}{}
-		}
-	}
-	return types
-}
-
-func fitInDevices(node *NodeUsage, requests device.ContainerDeviceRequests, pod *corev1.Pod, nodeInfo *device.NodeInfo, devinput *device.PodDevices, weights util.DeviceScoringWeights) (bool, string) {
-	// Compute scores for all devices based on the request.
-	for index := range node.Devices.DeviceLists {
-		node.Devices.DeviceLists[index].ComputeScore(requests, weights)
-	}
-
-	// Process each device type in the request.
-	for _, k := range requests {
-		sort.Sort(node.Devices)
-
-		devPlugin, ok := device.GetDevices()[k.Type]
-		if !ok {
-			errMsg := "Device type not found"
-			klog.ErrorS(nil, errMsg, "pod", klog.KObj(pod), "type", k.Type, "node", node.Node.Name)
-			return false, errMsg
-		}
-
-		typeDevices := getNodeResources(*node, k.Type)
-		if int(k.Nums) > len(typeDevices) && !isMIGRequest(k, typeDevices, pod) {
-			klog.V(5).InfoS(common.NodeInsufficientDevice, "pod", klog.KObj(pod),
-				"request devices nums", k.Nums, "node device nums (type)", len(typeDevices), "type", k.Type)
-			// Report it in the same form every device backend uses. common.ParseReason
-			// reads only "<count>/<total> <Reason>", so the bare constant this used to
-			// return was dropped and the pod got no event naming why the node was rejected.
-			return false, common.GenReason(map[string]int{common.NodeInsufficientDevice: len(typeDevices)}, int(k.Nums))
-		}
-
-		fit, tmpDevs, reason := devPlugin.Fit(typeDevices, k, pod, nodeInfo, devinput)
-		if !fit {
-			return false, reason
-		}
-
-		// Note: need idx to pass &tmpDevs[k.Type][idx] to AddResourceUsage
-		for idx, val := range tmpDevs[k.Type] {
-			targetIdx := -1
-			for nidx, v := range node.Devices.DeviceLists {
-				if matchesDevice(v.Device, k.Type, val.UUID) {
-					targetIdx = nidx
-					break
-				}
-			}
-			if targetIdx == -1 {
-				errMsg := fmt.Sprintf("Device with UUID %q not found on node %s after Fit", val.UUID, node.Node.Name)
-				klog.ErrorS(nil, errMsg, "pod", klog.KObj(pod))
-				return false, errMsg
-			}
-			d := node.Devices.DeviceLists[targetIdx].Device
-
-			if err := devPlugin.AddResourceUsage(pod, d, &tmpDevs[k.Type][idx]); err != nil {
-				klog.Errorf("AddResourceUsage failed for device %s: %v", d.ID, err)
-				return false, fmt.Sprintf("AddResourceUsage failed for device %s: %v", d.ID, err)
-			}
-			klog.V(5).Infof("Allocated device %s: used=%d, cores=%d, mem=%d",
-				d.ID, d.Used, d.Usedcores, d.Usedmem)
-		}
-
-		(*devinput)[k.Type] = append((*devinput)[k.Type], tmpDevs[k.Type])
-	}
-	return true, ""
-}
-
-// resolveNodeSchedulerPolicy returns the node scheduling policy to apply to
-// task, preferring its NodeSchedulerPolicyAnnotationKey annotation over
-// config.NodeSchedulerPolicy. An annotation that does not name a known policy
-// is ignored with a warning, so the configured policy stands. The accepted
-// value is trimmed, because NodeScoreList.Less compares the whole string.
 func resolveNodeSchedulerPolicy(task *corev1.Pod) string {
-	if task.GetAnnotations() != nil {
-		if value, ok := task.GetAnnotations()[util.NodeSchedulerPolicyAnnotationKey]; ok {
-			if util.IsValidNodeSchedulerPolicy(value) {
-				return strings.TrimSpace(value)
-			}
-			klog.Warningf("ignoring unrecognized %s=%q on pod %s/%s, using configured policy %q",
-				util.NodeSchedulerPolicyAnnotationKey, value, task.Namespace, task.Name, config.NodeSchedulerPolicy)
-		}
-	}
-	return config.NodeSchedulerPolicy
+	return policy.ResolveNodeSchedulerPolicy(task)
 }
 
 // resolvePreferredSchedulingTerm returns the pod's preferred nodeAffinity
@@ -269,221 +115,6 @@ func (s *Scheduler) applyTaintTolerationScore(res *policy.NodeScoreList, task *c
 	}
 }
 
-type peakUsageSnapshot struct {
-	used      int64
-	usedcores int64
-	usedmem   int64
-	// mig preserves fragmented MIG placements. Used/cores/mem alone cannot
-	// describe which slices are taken, so successive scoreNode calls on a
-	// shared NodeUsage would otherwise reuse the same placement.
-	mig []device.MigAllocation
-}
-
-func snapshotPeakUsage(devices policy.DeviceUsageList) map[deviceKey]peakUsageSnapshot {
-	peakUsage := make(map[deviceKey]peakUsageSnapshot)
-	for _, dl := range devices.DeviceLists {
-		peakUsage[keyForDevice(dl.Device)] = peakUsageSnapshot{
-			used:      dl.Device.Used,
-			usedcores: dl.Device.Usedcores,
-			usedmem:   dl.Device.Usedmem,
-			mig:       slices.Clone(dl.Device.MigAllocationsInUse),
-		}
-	}
-	return peakUsage
-}
-
-// peakCores merges the core usage of two scheduling phases on one device.
-// Core-mask backends union the masks, since the phases can hold different
-// core IDs. Other backends keep the larger count.
-func peakCores(dev *device.DeviceUsage, a, b int64) int64 {
-	if accounting, ok := device.GetDevices()[dev.DeviceVendor].(device.CoreMaskAccounting); ok {
-		return accounting.AccumulateCores(a, b)
-	}
-	return max(a, b)
-}
-
-// mergeMigAllocations adds the slices of extra that are not in base yet. Unlike
-// memory and cores, a slice of an init container is not free for later
-// containers, so the phases of a pod add up.
-func mergeMigAllocations(base, extra []device.MigAllocation) []device.MigAllocation {
-	for _, allocation := range extra {
-		if !slices.ContainsFunc(base, func(a device.MigAllocation) bool { return a.Placement == allocation.Placement }) {
-			base = append(base, allocation)
-		}
-	}
-	return base
-}
-
-func updatePeakUsage(peakUsage map[deviceKey]peakUsageSnapshot, nodeCopy *NodeUsage) {
-	for _, dl := range nodeCopy.Devices.DeviceLists {
-		key := keyForDevice(dl.Device)
-		p, ok := peakUsage[key]
-		if !ok {
-			peakUsage[key] = peakUsageSnapshot{
-				used:      dl.Device.Used,
-				usedcores: dl.Device.Usedcores,
-				usedmem:   dl.Device.Usedmem,
-				mig:       slices.Clone(dl.Device.MigAllocationsInUse),
-			}
-			continue
-		}
-		p.used = max(p.used, dl.Device.Used)
-		p.usedcores = peakCores(dl.Device, p.usedcores, dl.Device.Usedcores)
-		p.usedmem = max(p.usedmem, dl.Device.Usedmem)
-		p.mig = mergeMigAllocations(p.mig, dl.Device.MigAllocationsInUse)
-		peakUsage[key] = p
-	}
-}
-
-func applyPeakUsage(node *NodeUsage, appNodeCopy *NodeUsage, peakUsage map[deviceKey]peakUsageSnapshot) {
-	for _, dl := range node.Devices.DeviceLists {
-		key := keyForDevice(dl.Device)
-		var appDev *device.DeviceUsage
-		for _, adl := range appNodeCopy.Devices.DeviceLists {
-			if keyForDevice(adl.Device) == key {
-				appDev = adl.Device
-				break
-			}
-		}
-		finalUsed := int64(0)
-		finalCores := int64(0)
-		finalMem := int64(0)
-		var mig []device.MigAllocation
-		if appDev != nil {
-			finalUsed = appDev.Used
-			finalCores = appDev.Usedcores
-			finalMem = appDev.Usedmem
-			mig = slices.Clone(appDev.MigAllocationsInUse)
-		}
-		if p, ok := peakUsage[key]; ok {
-			if p.used > finalUsed {
-				finalUsed = p.used
-			}
-			finalCores = peakCores(dl.Device, finalCores, p.usedcores)
-			if p.usedmem > finalMem {
-				finalMem = p.usedmem
-			}
-			mig = mergeMigAllocations(mig, p.mig)
-		}
-		dl.Device.Used = finalUsed
-		dl.Device.Usedcores = finalCores
-		dl.Device.Usedmem = finalMem
-		dl.Device.MigAllocationsInUse = mig
-	}
-}
-
-// fitInDevices keys rows by request type ("NVIDIA") while nodes may register model-specific types ("NVIDIA A100-SXM4-40GB"); union both so padding never drops fitted rows.
-func allocationTypeKeys(resourceReqs device.PodDeviceRequests, baseTypes map[string]struct{}) map[string]struct{} {
-	allocTypes := make(map[string]struct{}, len(baseTypes))
-	for typ := range baseTypes {
-		allocTypes[typ] = struct{}{}
-	}
-	for _, ctrReqs := range resourceReqs {
-		for _, req := range ctrReqs {
-			allocTypes[req.Type] = struct{}{}
-		}
-	}
-	return allocTypes
-}
-
-func sidecarInitIndexes(task *corev1.Pod) map[int]struct{} {
-	idx := make(map[int]struct{})
-	for i := range task.Spec.InitContainers {
-		if util.IsSidecarContainer(&task.Spec.InitContainers[i]) {
-			idx[i] = struct{}{}
-		}
-	}
-	return idx
-}
-
-func allocateInitContainers(appNodeCopy *NodeUsage, nodeID string, resourceReqs device.PodDeviceRequests, task *corev1.Pod, nodeInfo *device.NodeInfo, allocTypes map[string]struct{}, sidecarIdx map[int]struct{}, numInitContainers int, peakUsage map[deviceKey]peakUsageSnapshot, weights util.DeviceScoringWeights) (device.PodDevices, bool, string) {
-	initAllocs := make(device.PodDevices)
-
-	for i, req := range resourceReqs {
-		if i >= numInitContainers {
-			break
-		}
-		if len(req) == 0 {
-			for typ := range allocTypes {
-				initAllocs[typ] = append(initAllocs[typ], device.ContainerDevices{})
-			}
-			continue
-		}
-		if _, isSidecar := sidecarIdx[i]; isSidecar {
-			fit, reason := fitInDevices(appNodeCopy, req, task, nodeInfo, &initAllocs, weights)
-			if !fit {
-				klog.V(4).InfoS("Sidecar container does not fit",
-					"pod", klog.KObj(task), "node", nodeID, "containerIndex", i, "reason", reason)
-				return nil, false, reason
-			}
-			updatePeakUsage(peakUsage, appNodeCopy)
-		} else {
-			nodeCopy := appNodeCopy.copyForScoring()
-			fit, reason := fitInDevices(nodeCopy, req, task, nodeInfo, &initAllocs, weights)
-			if !fit {
-				klog.V(4).InfoS("Init container does not fit",
-					"pod", klog.KObj(task), "node", nodeID, "containerIndex", i, "reason", reason)
-				return nil, false, reason
-			}
-			updatePeakUsage(peakUsage, nodeCopy)
-		}
-		for typ := range allocTypes {
-			if len(initAllocs[typ]) == i {
-				initAllocs[typ] = append(initAllocs[typ], device.ContainerDevices{})
-			}
-		}
-	}
-	return initAllocs, true, ""
-}
-
-func allocateAppContainers(score *policy.NodeScore, appNodeCopy *NodeUsage, resourceReqs device.PodDeviceRequests, task *corev1.Pod, nodeInfo *device.NodeInfo, allocTypes map[string]struct{}, numInitContainers int, nodeID string, weights util.DeviceScoringWeights) (string, bool) {
-	appIndex := 0
-	for ctrid, n := range resourceReqs {
-		if ctrid < numInitContainers {
-			continue
-		}
-		sums := 0
-		for _, k := range n {
-			sums += int(k.Nums)
-		}
-		if sums == 0 {
-			for typ := range allocTypes {
-				score.Devices[typ] = append(score.Devices[typ], device.ContainerDevices{})
-			}
-			appIndex++
-			continue
-		}
-		fit, reason := fitInDevices(appNodeCopy, n, task, nodeInfo, &score.Devices, weights)
-		if !fit {
-			klog.V(4).InfoS(common.NodeUnfitPod, "pod", klog.KObj(task), "node", nodeID, "reason", reason)
-			return reason, false
-		}
-		for typ := range allocTypes {
-			if len(score.Devices[typ]) == numInitContainers+appIndex {
-				score.Devices[typ] = append(score.Devices[typ], device.ContainerDevices{})
-			}
-		}
-		appIndex++
-	}
-	return "", true
-}
-
-// neuronReservedCores counts the core identities reserved after Fit resolves
-// the node's geometry, using the same accounting as the pod and quota caches.
-func neuronReservedCores(pod *corev1.Pod, allocations device.PodSingleDevice) int64 {
-	if len(allocations) == 0 {
-		return 0
-	}
-	reserved := device.CollapseInitContainerUsage(pod, device.PodDevices{awsneuron.AWSNeuronDevice: allocations})
-	var cores int64
-	for _, containerDevices := range reserved[awsneuron.AWSNeuronDevice] {
-		for _, allocation := range containerDevices {
-			cores += int64(bits.OnesCount32(uint32(allocation.Usedcores)))
-		}
-	}
-	return cores
-}
-
 // currentNode returns the informer's copy of the node, whose labels track
 // `kubectl label` immediately, and falls back to the cached copy otherwise.
 func (s *Scheduler) currentNode(nodeID string, cached *corev1.Node) *corev1.Node {
@@ -515,55 +146,24 @@ func (s *Scheduler) scoreNode(nodeID string, node *NodeUsage, resourceReqs devic
 		}
 	}
 
-	baseTypes := nodeDeviceBaseTypes(node.Devices)
-	allocTypes := allocationTypeKeys(resourceReqs, baseTypes)
-	peakUsage := snapshotPeakUsage(node.Devices)
-	numInitContainers := len(task.Spec.InitContainers)
-	sidecarIdx := sidecarInitIndexes(task)
-
-	appNodeCopy := node.copyForScoring()
-
-	score := policy.NodeScore{
-		NodeID:  nodeID,
-		Node:    node.Node,
-		Devices: make(device.PodDevices),
-		Score:   0,
-	}
-	score.ComputeDefaultScore(appNodeCopy.Devices)
-	snapshot := score.SnapshotDevice(appNodeCopy.Devices)
-
-	if numInitContainers > 0 {
-		allocs, fit, reason := allocateInitContainers(appNodeCopy, nodeID, resourceReqs, task, nodeInfo, allocTypes, sidecarIdx, numInitContainers, peakUsage, weights)
-		if !fit {
-			return nodeScoreResult{reason: reason}
-		}
-		// Seed init/sidecar rows so app-phase Fit sees concurrent sidecar
-		// usage and so row indices match the pod spec. Ordinary init rows
-		// stay present for the annotation layout; Fit skips them when
-		// computing live occupancy.
-		for devType, initConList := range allocs {
-			score.Devices[devType] = append(device.PodSingleDevice{}, initConList...)
-		}
-	}
-
-	if reason, fit := allocateAppContainers(&score, appNodeCopy, resourceReqs, task, nodeInfo, allocTypes, numInitContainers, nodeID, weights); !fit {
+	plan, reason := allocator.Allocate(node, device.NewSchedulingContext(task, nodeInfo, nil), resourceReqs, weights)
+	if plan == nil {
 		return nodeScoreResult{reason: reason}
 	}
-	if cores := neuronReservedCores(task, score.Devices[awsneuron.AWSNeuronDevice]); cores > 0 &&
+	if cores := allocator.NeuronReservedCores(task, plan.Devices[awsneuron.AWSNeuronDevice]); cores > 0 &&
 		!s.quotaManager.FitQuotaForPod(task, 0, cores, awsneuron.AWSNeuronDevice) {
 		return nodeScoreResult{reason: common.GenReason(map[string]int{common.ResourceQuotaNotFit: 1}, 1)}
 	}
 
-	applyPeakUsage(node, appNodeCopy, peakUsage)
-
-	score.OverrideScore(snapshot, userNodePolicy)
+	score := allocator.Score(nodeID, node, plan.Devices, userNodePolicy)
+	plan.Apply(node)
 	if pref != nil {
 		score.Node = s.currentNode(nodeID, node.Node)
 	}
 	score.AddNodeAffinityScore(pref, userNodePolicy, config.NodeAffinityScoreWeight)
 	klog.V(4).InfoS(common.NodeFitPod, "pod", klog.KObj(task), "node", nodeID, "score", score.Score)
 
-	return nodeScoreResult{score: &score}
+	return nodeScoreResult{score: score}
 }
 
 func (s *Scheduler) recordFilteringFailures(task *corev1.Pod, failureReason map[string][]string) {

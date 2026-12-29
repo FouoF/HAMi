@@ -107,7 +107,7 @@ func TestDefaultAscend950DTWholeCardAllocation(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "first-tenant"}}
 	nodeInfo := &device.NodeInfo{Node: node}
 	current := usageFromRegistration()
-	fit, allocations, reason := dev.Fit([]*device.DeviceUsage{current}, request, pod, nodeInfo, &device.PodDevices{})
+	fit, allocations, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{current}, request)
 	assert.Assert(t, fit, "a request for one card should fit a free Ascend950DT: %s", reason)
 	assert.Equal(t, len(allocations["Ascend950DT"]), 1)
 	assert.Equal(t, allocations["Ascend950DT"][0].UUID, "950dt-0")
@@ -116,13 +116,13 @@ func TestDefaultAscend950DTWholeCardAllocation(t *testing.T) {
 	// with Count=1, a second pod must not reuse it.
 	assert.NilError(t, dev.AddResourceUsage(pod, current, &allocations["Ascend950DT"][0]))
 	secondPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "second-tenant"}}
-	fit, _, reason = dev.Fit([]*device.DeviceUsage{current}, request, secondPod, nodeInfo, &device.PodDevices{})
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(secondPod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{current}, request)
 	assert.Assert(t, !fit, "an occupied whole card must not be reused")
 	assert.Assert(t, reason != "", "rejection should explain that the card is occupied")
 
 	// Once the scheduler rebuilds usage after the first pod has released its
 	// allocation, the same registered card is schedulable again.
-	fit, allocations, reason = dev.Fit([]*device.DeviceUsage{usageFromRegistration()}, request, secondPod, nodeInfo, &device.PodDevices{})
+	fit, allocations, reason = dev.Fit(device.NewSchedulingContext(secondPod, nodeInfo, &device.PodDevices{}), []*device.DeviceUsage{usageFromRegistration()}, request)
 	assert.Assert(t, fit, "the card should be available after its prior occupancy is released: %s", reason)
 	assert.Equal(t, len(allocations["Ascend950DT"]), 1)
 }

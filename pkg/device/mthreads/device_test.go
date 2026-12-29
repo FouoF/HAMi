@@ -23,14 +23,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"k8s.io/apimachinery/pkg/api/resource"
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
 func Test_MutateAdmission(t *testing.T) {
@@ -1403,7 +1402,7 @@ func TestDevices_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if fit != test.wantFit {
 				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 			}
@@ -1549,7 +1548,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, ok, tt.wantOk)
 		})
 	}
@@ -1561,7 +1560,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1000,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -1576,7 +1575,7 @@ func TestFit_CoresValidation(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -1642,7 +1641,7 @@ func TestFit_WholePodOnOneCard(t *testing.T) {
 			first := slices.Concat(tt.init, tt.ctrs)[0]
 			req, err := dev.GenerateResourceRequests(&first)
 			assert.NilError(t, err)
-			ok, got, reason := dev.Fit(cards, req, pod, &device.NodeInfo{}, allocated)
+			ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), cards, req)
 			assert.Assert(t, ok, reason)
 			assert.Equal(t, got[MthreadsGPUDevice][0].UUID, tt.want)
 		})

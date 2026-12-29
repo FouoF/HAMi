@@ -163,14 +163,14 @@ func TestKunlunVDevices_Fit_Mutex(t *testing.T) {
 	allocated := &device.PodDevices{}
 
 	// Default policy shares a used device.
-	fit, _, _ := dev.Fit(devices, req, &corev1.Pod{}, nodeInfo, allocated)
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nodeInfo, allocated), devices, req)
 	assert.Equal(t, fit, true)
 
 	// Mutex policy has no idle device to use, so it must be rejected.
 	mutexPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Annotations: map[string]string{"hami.io/gpu-scheduler-policy": "mutex"},
 	}}
-	fit, _, reason := dev.Fit(devices, req, mutexPod, nodeInfo, allocated)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(mutexPod, nodeInfo, allocated), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, reason, "8/8 "+common.ExclusiveDeviceAllocateConflict)
 }
@@ -292,7 +292,7 @@ func TestKunlunFitFailureReasons(t *testing.T) {
 			if pod == nil {
 				pod = &corev1.Pod{}
 			}
-			fit, _, reason := c.dev.Fit(c.devs, c.req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, _, reason := c.dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), c.devs, c.req)
 			assert.Equal(t, fit, c.wantFit)
 			assert.Equal(t, reason, c.wantReason)
 		})
@@ -755,34 +755,34 @@ func TestKunlunDevices_Fit_UseUUID(t *testing.T) {
 	}
 
 	// Test legacy annotation
-	fit, res, _ := dev.Fit(devices, req, podWith(map[string]string{
+	fit, res, _ := dev.Fit(device.NewSchedulingContext(podWith(map[string]string{
 		KunlunUseUUID: "xpu-5",
-	}), &device.NodeInfo{}, &device.PodDevices{})
+	}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(res[KunlunGPUDevice]), 1)
 	assert.Equal(t, res[KunlunGPUDevice][0].UUID, "xpu-5")
 
 	// Test new standard annotation
-	fit, res, _ = dev.Fit(devices, req, podWith(map[string]string{
+	fit, res, _ = dev.Fit(device.NewSchedulingContext(podWith(map[string]string{
 		UseUUIDAnno: "xpu-3",
-	}), &device.NodeInfo{}, &device.PodDevices{})
+	}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(res[KunlunGPUDevice]), 1)
 	assert.Equal(t, res[KunlunGPUDevice][0].UUID, "xpu-3")
 
 	// the literal key, so a rename of the constant cannot silently stop the
 	// physical path from reading what vdevice.go documents.
-	fit, res, _ = dev.Fit(devices, req, podWith(map[string]string{
+	fit, res, _ = dev.Fit(device.NewSchedulingContext(podWith(map[string]string{
 		"hami.io/use-xpu-uuid": "xpu-6",
-	}), &device.NodeInfo{}, &device.PodDevices{})
+	}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(res[KunlunGPUDevice]), 1)
 	assert.Equal(t, res[KunlunGPUDevice][0].UUID, "xpu-6")
 
 	// asking for a card that is not on the node must not fall back to another
-	fit, _, reason := dev.Fit(devices, req, podWith(map[string]string{
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(podWith(map[string]string{
 		UseUUIDAnno: "xpu-99",
-	}), &device.NodeInfo{}, &device.PodDevices{})
+	}), &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 }
@@ -807,20 +807,20 @@ func TestKunlunDevices_Fit_NoUseUUID(t *testing.T) {
 	for i := range devices {
 		all = append(all, fmt.Sprintf("xpu-%d", i))
 	}
-	fit, _, reason := dev.Fit(devices, req, &corev1.Pod{
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 			KunlunNoUseUUID: strings.Join(all, ","),
 		}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 
 	// exclude every card and nothing should be allocatable (using new standard annotation)
-	fit, _, reason = dev.Fit(devices, req, &corev1.Pod{
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 			NoUseUUIDAnno: strings.Join(all, ","),
 		}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 }
@@ -841,30 +841,30 @@ func TestKunlunVDevices_Fit_UUIDAnnotations(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 1, Type: XPUDevice, Memreq: KunlunMaxMemory}
 
 	// Test standard hami annotation
-	fit, res, _ := dev.Fit(devices, req, &corev1.Pod{
+	fit, res, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{UseUUIDAnno: "xpu-3"}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, res[XPUDevice][0].UUID, "xpu-3")
 
 	// Test legacy baidu annotation (backward compatibility)
-	fit, res, _ = dev.Fit(devices, req, &corev1.Pod{
+	fit, res, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{KunlunUseUUID: "xpu-2"}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, res[XPUDevice][0].UUID, "xpu-2")
 
 	// Test standard hami nouse annotation
-	fit, _, reason := dev.Fit(devices, req, &corev1.Pod{
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{NoUseUUIDAnno: "xpu-0,xpu-1,xpu-2,xpu-3,xpu-4,xpu-5,xpu-6,xpu-7"}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 
 	// Test legacy baidu nouse annotation
-	fit, _, reason = dev.Fit(devices, req, &corev1.Pod{
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{KunlunNoUseUUID: "xpu-0,xpu-1,xpu-2,xpu-3,xpu-4,xpu-5,xpu-6,xpu-7"}},
-	}, &device.NodeInfo{}, &device.PodDevices{})
+	}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardUUIDMismatch))
 }

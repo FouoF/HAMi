@@ -47,14 +47,14 @@ import (
 	"sort"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/klog/v2"
 )
 
 const (
@@ -605,8 +605,8 @@ func bestSplit(byFreeCores [][]int, from, cards int, need int64) (total int64, c
 //  3. Cores taken from a card are its lowest free cores, whatever their
 //     position: the runtime accepts an arbitrary mask, so a 2-core request on a
 //     card whose free cores are 0b0101 is served as 0b0101, not refused.
-func (t *TecoDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest,
-	pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (t *TecoDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
 
 	tmpDevs := make(map[string]device.ContainerDevices)
 	reasons := make(map[string]int)

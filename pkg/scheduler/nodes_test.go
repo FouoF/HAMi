@@ -21,13 +21,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
 func Test_addNode_ListNodes(t *testing.T) {
@@ -637,7 +637,7 @@ func TestAddNodeStoresDetachedCopy(t *testing.T) {
 
 func TestCopyForScoringCopiesOnlyDevices(t *testing.T) {
 	usage := (*newBenchmarkNodes(1, 2))["node-0"]
-	cp := usage.copyForScoring()
+	cp := usage.CloneUsage()
 
 	assert.Assert(t, cp.Node == usage.Node)
 	assert.Assert(t, cp.NodeInfo == usage.NodeInfo)

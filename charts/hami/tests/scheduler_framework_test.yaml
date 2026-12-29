@@ -1,0 +1,58 @@
+suite: Scheduler Framework
+templates:
+  - scheduler/configmap.yaml
+  - scheduler/deployment.yaml
+  - scheduler/device-configmap.yaml
+  - validate-values.yaml
+capabilities:
+  majorVersion: 1
+  minorVersion: 38
+tests:
+  - it: uses a single scheduler and preserves native resource checks
+    set:
+      scheduler.mode: framework
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+        template: scheduler/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].command[0]
+          value: scheduler-framework
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --device-preemption=false
+        template: scheduler/deployment.yaml
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'HAMiDeviceScheduling'
+        template: scheduler/configmap.yaml
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'nvidia.com/gpu'
+        template: scheduler/configmap.yaml
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'extenders:|filterVerb|preemptVerb|bindVerb'
+        template: scheduler/configmap.yaml
+  - it: wires native placements and device reservations independently from the sidecar image
+    set:
+      scheduler.mode: framework
+      scheduler.framework.podGroupPlacement: true
+      scheduler.gpuReservations.enabled: true
+      scheduler.preemption.enabled: true
+      scheduler.kubeScheduler.image.tag: v1.35.0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --feature-gates=GenericWorkload=true,TopologyAwareWorkloadScheduling=true
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --gpu-reservations=true
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --device-preemption=true
+        template: scheduler/deployment.yaml

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package monitoring
 
 import (
 	"fmt"
@@ -30,7 +30,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
-	schedulerpkg "github.com/Project-HAMi/HAMi/pkg/scheduler"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 )
 
@@ -47,8 +47,8 @@ func quietKlog(b *testing.B) {
 // newBenchmarkNodeUsage builds nodeCount nodes carrying gpusPerNode devices
 // each, with globally unique UUIDs so every pod device resolves to exactly one
 // node.
-func newBenchmarkNodeUsage(nodeCount, gpusPerNode int) map[string]*schedulerpkg.NodeUsage {
-	nodes := make(map[string]*schedulerpkg.NodeUsage, nodeCount)
+func newBenchmarkNodeUsage(nodeCount, gpusPerNode int) map[string]*allocator.NodeUsage {
+	nodes := make(map[string]*allocator.NodeUsage, nodeCount)
 	for n := range nodeCount {
 		lists := make([]*policy.DeviceListsScore, 0, gpusPerNode)
 		for g := range gpusPerNode {
@@ -67,7 +67,7 @@ func newBenchmarkNodeUsage(nodeCount, gpusPerNode int) map[string]*schedulerpkg.
 				},
 			})
 		}
-		nodes[fmt.Sprintf("node-%d", n)] = &schedulerpkg.NodeUsage{
+		nodes[fmt.Sprintf("node-%d", n)] = &allocator.NodeUsage{
 			Devices: policy.DeviceUsageList{DeviceLists: lists},
 		}
 	}

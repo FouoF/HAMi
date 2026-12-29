@@ -14,12 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package scheduler
+package refit
 
 import (
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
@@ -30,21 +29,21 @@ import (
 // exhaustion.
 const AllowedSetUnmatched = "AllowedDeviceSetUnmatched"
 
-// restrictNodeUsage returns a copy of node whose devices of deviceType are
+// RestrictNodeUsage returns a copy of node whose devices of deviceType are
 // limited to the physical device IDs in allowedUUIDs. Devices of other types
 // are kept, so requests spanning several vendors keep fitting. Policy,
 // NumaBind, and per-device usage are preserved, so the policy-chain sort and
 // Fit observe the restricted set exactly as they would a smaller node. Node
 // and NodeInfo are shared because the fit never mutates them; each surviving
 // device is deep-copied so usage accounting cannot touch the original.
-// Unknown IDs are ignored. node must be non-nil, as in fitInDevices.
-func restrictNodeUsage(node *NodeUsage, deviceType string, allowedUUIDs []string) *NodeUsage {
+// Unknown IDs are ignored. node must be non-nil, as in allocator.FitInDevices.
+func RestrictNodeUsage(node *allocator.NodeUsage, deviceType string, allowedUUIDs []string) *allocator.NodeUsage {
 	allowed := make(map[string]struct{}, len(allowedUUIDs))
 	for _, id := range allowedUUIDs {
 		allowed[id] = struct{}{}
 	}
 
-	restricted := &NodeUsage{
+	restricted := &allocator.NodeUsage{
 		Node:     node.Node,
 		NodeInfo: node.NodeInfo,
 		Devices: policy.DeviceUsageList{
@@ -56,7 +55,7 @@ func restrictNodeUsage(node *NodeUsage, deviceType string, allowedUUIDs []string
 		if deviceList == nil || deviceList.Device == nil {
 			continue
 		}
-		if deviceTypeMatches(deviceList.Device.Type, deviceType) {
+		if allocator.DeviceTypeMatches(deviceList.Device.Type, deviceType) {
 			if _, ok := allowed[deviceList.Device.ID]; !ok {
 				continue
 			}
@@ -67,7 +66,7 @@ func restrictNodeUsage(node *NodeUsage, deviceType string, allowedUUIDs []string
 	return restricted
 }
 
-// fitInRestrictedDevices runs the standard policy-chain fit for the
+// FitInRestrictedDevices runs the standard policy-chain fit for the
 // deviceType requests with candidates limited to the allowed physical
 // devices, preserving binpack, spread, mutex, and numa ordering. It backs
 // the NUMA alignment refit (issue #2080): when kubelet's Topology Manager
@@ -79,7 +78,7 @@ func restrictNodeUsage(node *NodeUsage, deviceType string, allowedUUIDs []string
 // is in the allowed set.
 //
 // Contract for the production caller (the refit endpoint):
-//   - node must come fresh from buildNodeUsage/getNodesUsage built with this
+//   - node must come fresh from allocator.BuildNodeUsage/getNodesUsage built with this
 //     pod, so Policy and NumaBind reflect the pod's own scheduling
 //     annotations; the sort reads them from node.Devices while Fit reads the
 //     pod annotations directly, and they must agree.
@@ -91,7 +90,7 @@ func restrictNodeUsage(node *NodeUsage, deviceType string, allowedUUIDs []string
 //     usage from the snapshot before fitting.
 //
 // The selected devices are appended to devinput.
-func fitInRestrictedDevices(node *NodeUsage, requests device.ContainerDeviceRequests, deviceType string, allowedUUIDs []string, pod *corev1.Pod, nodeInfo *device.NodeInfo, devinput *device.PodDevices, weights util.DeviceScoringWeights) (bool, string) {
+func FitInRestrictedDevices(node *allocator.NodeUsage, requests device.ContainerDeviceRequests, deviceType string, allowedUUIDs []string, sched *device.SchedulingContext, devinput *device.PodDevices, weights util.DeviceScoringWeights) (bool, string) {
 	typeRequests := device.ContainerDeviceRequests{}
 	for key, request := range requests {
 		if request.Type == deviceType {
@@ -102,9 +101,9 @@ func fitInRestrictedDevices(node *NodeUsage, requests device.ContainerDeviceRequ
 		return false, "no " + deviceType + " request to refit"
 	}
 
-	restricted := restrictNodeUsage(node, deviceType, allowedUUIDs)
-	if len(getNodeResources(*restricted, deviceType)) == 0 {
+	restricted := RestrictNodeUsage(node, deviceType, allowedUUIDs)
+	if len(allocator.GetNodeResources(*restricted, deviceType)) == 0 {
 		return false, AllowedSetUnmatched
 	}
-	return fitInDevices(restricted, typeRequests, pod, nodeInfo, devinput, weights)
+	return allocator.FitWithContext(restricted, typeRequests, *sched, devinput, weights)
 }

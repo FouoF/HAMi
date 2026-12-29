@@ -31,6 +31,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/hygon"
+	hamiadmission "github.com/Project-HAMi/HAMi/pkg/scheduler/admission"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 )
@@ -81,7 +82,7 @@ func TestFilter_HygonResourceQuotaWholeCardRequest(t *testing.T) {
 				s.quotaManager.RmUsage(existingPod, existing)
 			})
 			// Admission sees no resolved memory and allows all three requests.
-			assert.NilError(t, fitResourceQuota(pod))
+			assert.NilError(t, hamiadmission.FitResourceQuota(pod))
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "hcu-node", Annotations: map[string]string{
 				hygon.RegisterAnnos: device.EncodeNodeDevices([]*device.DeviceInfo{{
 					ID: "hcu-0", Index: 0, Type: hygon.HygonHCUDevice, Count: 10,

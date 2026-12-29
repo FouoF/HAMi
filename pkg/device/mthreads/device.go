@@ -24,13 +24,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
-	"github.com/Project-HAMi/HAMi/pkg/util"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
 type MthreadsDevices struct {
@@ -562,7 +562,10 @@ func (dev *MthreadsDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUs
 	return nil
 }
 
-func (mth *MthreadsDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (mth *MthreadsDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	allocated := sched.Allocated
+
 	k := request
 	originReq := k.Nums
 	prevnuma := -1
@@ -640,7 +643,7 @@ func (mth *MthreadsDevices) Fit(devices []*device.DeviceUsage, request device.Co
 			// A pod that declares more than the card has still does not fit.
 			memreq = max(memreq, dev.Totalmem)
 		}
-		if !device.FitPodQuota(pod, allocated, MthreadsGPUDevice, tmpDevs[MthreadsGPUDevice], device.ContainerDevice{
+		if !sched.FitPodQuota(MthreadsGPUDevice, tmpDevs[MthreadsGPUDevice], device.ContainerDevice{
 			UUID: dev.ID, Type: MthreadsGPUDevice, Usedmem: memreq, Usedcores: k.Coresreq,
 		}) {
 			reason[common.ResourceQuotaNotFit]++

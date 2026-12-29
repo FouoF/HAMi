@@ -19,15 +19,14 @@ package kunlun
 import (
 	"fmt"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
-
-	"github.com/Project-HAMi/HAMi/pkg/util"
-	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/common"
+	"github.com/Project-HAMi/HAMi/pkg/util"
+	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
 )
 
 const (
@@ -260,7 +259,9 @@ func (dev *KunlunVDevices) GetResourceNames() device.ResourceNames {
 	}
 }
 
-func (dev *KunlunVDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (dev *KunlunVDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+
 	klog.V(4).InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", request)
 	tmpDevs := make(map[string]device.ContainerDevices)
 	reason := make(map[string]int)
@@ -351,7 +352,7 @@ func (dev *KunlunVDevices) Fit(devices []*device.DeviceUsage, request device.Con
 	}
 	// The webhook checks the quota at admission, but the namespace's usage can
 	// change before the pod is scheduled, so check the selected devices again.
-	if !device.FitPodQuota(pod, allocated, request.Type, tmpDevs[request.Type]) {
+	if !sched.FitPodQuota(request.Type, tmpDevs[request.Type]) {
 		reason[common.ResourceQuotaNotFit] += len(tmpDevs[request.Type])
 		klog.V(3).InfoS(common.ResourceQuotaNotFit, "pod", klog.KObj(pod), "devices", len(tmpDevs[request.Type]), "memreq", request.Memreq)
 		return false, map[string]device.ContainerDevices{}, common.GenReason(reason, len(devices))

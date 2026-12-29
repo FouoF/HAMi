@@ -24,13 +24,13 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/klog/v2"
 )
 
 type HCUDevices struct {
@@ -472,7 +472,9 @@ func (hcu *HCUDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsage, 
 	return nil
 }
 
-func (hcu *HCUDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (hcu *HCUDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+
 	k := request
 	originReq := k.Nums
 	prevnuma := -1
@@ -532,7 +534,7 @@ func (hcu *HCUDevices) Fit(devices []*device.DeviceUsage, request device.Contain
 			//This incurs an issue
 			memreq = dev.Totalmem * k.MemPercentagereq / 100
 		}
-		if !device.FitPodQuota(pod, allocated, HygonHCUDevice, tmpDevs[HygonHCUDevice], device.ContainerDevice{
+		if !sched.FitPodQuota(HygonHCUDevice, tmpDevs[HygonHCUDevice], device.ContainerDevice{
 			UUID: dev.ID, Type: HygonHCUDevice, Usedmem: memreq, Usedcores: k.Coresreq,
 		}) {
 			reason[common.ResourceQuotaNotFit]++

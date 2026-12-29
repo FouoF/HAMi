@@ -24,14 +24,14 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/klog/v2"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/nodelock"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/klog/v2"
 )
 
 // MemoryFactor converts the vmemory unit used in the pod spec into the MiB
@@ -324,7 +324,9 @@ func (dev *IluvatarDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUs
 	return nil
 }
 
-func (ilu *IluvatarDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (ilu *IluvatarDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+
 	k := request
 	originReq := k.Nums
 	prevnuma := -1
@@ -392,7 +394,7 @@ func (ilu *IluvatarDevices) Fit(devices []*device.DeviceUsage, request device.Co
 			// card has still does not fit.
 			memreq = max(memreq, dev.Totalmem)
 		}
-		if !device.FitPodQuota(pod, allocated, k.Type, tmpDevs[k.Type], device.ContainerDevice{
+		if !sched.FitPodQuota(k.Type, tmpDevs[k.Type], device.ContainerDevice{
 			UUID: dev.ID, Type: k.Type, Usedmem: memreq, Usedcores: k.Coresreq,
 		}) {
 			reason[common.ResourceQuotaNotFit]++

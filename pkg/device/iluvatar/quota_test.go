@@ -70,7 +70,7 @@ func TestFit_WholeCardRequestRespectsMemoryQuota(t *testing.T) {
 			card := &device.DeviceUsage{ID: "ilu-0", Type: dev.CommonWord(), Health: true,
 				Count: 10, Totalmem: cardUnits * MemoryFactor, Totalcore: 100}
 
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{card}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{card}, request)
 			if limit == 0 {
 				assert.Assert(t, !fit)
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)
@@ -126,7 +126,7 @@ func TestFit_MultiCardRequestChargesWholeCards(t *testing.T) {
 				{ID: "ilu-1", Index: 1, Type: dev.CommonWord(), Health: true, Count: 10, Totalmem: cardUnits * MemoryFactor, Totalcore: 100},
 			}
 
-			fit, got, reason := dev.Fit(cards, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 			if !tc.fit {
 				assert.Assert(t, !fit, "two whole cards must not fit a quota of one card")
 				assert.Assert(t, strings.Contains(reason, common.ResourceQuotaNotFit), "reason: %s", reason)
@@ -151,7 +151,7 @@ func TestFit_MultiCardRequestLargerThanTheCard(t *testing.T) {
 		{ID: "ilu-1", Index: 1, Type: dev.CommonWord(), Health: true, Count: 10, Totalmem: cardUnits * MemoryFactor, Totalcore: 100},
 	}
 	request := device.ContainerDeviceRequest{Nums: 2, Type: dev.CommonWord(), Memreq: (cardUnits + 1) * MemoryFactor, Coresreq: 100}
-	fit, _, reason := dev.Fit(cards, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 	assert.Assert(t, !fit)
 	assert.Assert(t, strings.Contains(reason, common.CardInsufficientMemory), "reason: %s", reason)
 }

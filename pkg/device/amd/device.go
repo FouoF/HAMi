@@ -443,18 +443,18 @@ func (u quotaUsage) plus(o quotaUsage) quotaUsage {
 	return quotaUsage{u.mem + o.mem, u.cores + o.cores}
 }
 
-func (u quotaUsage) fits(pod *corev1.Pod) bool {
-	return device.GetLocalCache().FitQuotaForPod(pod, u.mem, u.cores, AMDDevice)
+func (u quotaUsage) fits(sched *device.SchedulingContext) bool {
+	return sched.Quota.FitQuotaForPod(sched.Pod, u.mem, u.cores, AMDDevice)
 }
 
 // fitQuota checks what the pod uses, this candidate card included, against the
 // namespace ResourceQuota.
-func fitQuota(pod *corev1.Pod, allocated *device.PodDevices, tentative device.ContainerDevices, candidate device.ContainerDevice) bool {
-	return podQuotaUsage(pod, allocated, tentative, candidate).fits(pod)
+func fitQuota(sched *device.SchedulingContext, tentative device.ContainerDevices, candidate device.ContainerDevice) bool {
+	return podQuotaUsage(sched, tentative, candidate).fits(sched)
 }
 
-func podQuotaUsage(pod *corev1.Pod, allocated *device.PodDevices, cur device.ContainerDevices, candidates ...device.ContainerDevice) quotaUsage {
-	mem, cores := device.PodQuotaUsage(pod, allocated, AMDDevice, cur, candidates...)
+func podQuotaUsage(sched *device.SchedulingContext, cur device.ContainerDevices, candidates ...device.ContainerDevice) quotaUsage {
+	mem, cores := sched.PodQuotaUsage(AMDDevice, cur, candidates...)
 	return quotaUsage{mem, cores}
 }
 
@@ -463,9 +463,11 @@ func (amddevice *AMDDevices) CordonedDevices(annotations map[string]string) map[
 	return common.CordonedDevices(annotations)
 }
 
-func (amddevice *AMDDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeinfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (amddevice *AMDDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+
 	if !assertLinkBind(pod.GetAnnotations()) || request.Nums < 2 {
-		return amddevice.fit(devices, request, pod, nodeinfo, allocated, false)
+		return amddevice.fit(sched, devices, request, false)
 	}
 	// link-bind: the group has to be a clique of XGMI links. A greedy pass can
 	// be led astray by its first pick, so try each GPU as the starting point.
@@ -474,7 +476,7 @@ func (amddevice *AMDDevices) Fit(devices []*device.DeviceUsage, request device.C
 	var firstDevs map[string]device.ContainerDevices
 	for start := range devices {
 		ordered := append(slices.Clone(devices[start:]), devices[:start]...)
-		ok, devs, reason := amddevice.fit(ordered, request, pod, nodeinfo, allocated, true)
+		ok, devs, reason := amddevice.fit(sched, ordered, request, true)
 		if ok {
 			return true, devs, ""
 		}
@@ -485,7 +487,9 @@ func (amddevice *AMDDevices) Fit(devices []*device.DeviceUsage, request device.C
 	return false, firstDevs, firstReason
 }
 
-func (amddevice *AMDDevices) fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeinfo *device.NodeInfo, allocated *device.PodDevices, linkBind bool) (bool, map[string]device.ContainerDevices, string) {
+func (amddevice *AMDDevices) fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest, linkBind bool) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	nodeinfo := sched.NodeInfo
 	k := request
 	originReq := k.Nums
 	prevnuma := -1
@@ -562,7 +566,7 @@ func (amddevice *AMDDevices) fit(devices []*device.DeviceUsage, request device.C
 		}
 		coreReq := requestedCores(dev, memReq, k.Coresreq)
 		candidate := device.ContainerDevice{UUID: dev.ID, Type: AMDDevice, Usedmem: memReq, Usedcores: coreReq}
-		if !fitQuota(pod, allocated, quotaDevs[AMDDevice], candidate) {
+		if !fitQuota(sched, quotaDevs[AMDDevice], candidate) {
 			reason[common.ResourceQuotaNotFit]++
 			klog.V(3).InfoS(common.ResourceQuotaNotFit, "pod", klog.KObj(pod), "memreq", memReq, "request cores", coreReq)
 			continue
@@ -633,24 +637,24 @@ func (amddevice *AMDDevices) fit(devices []*device.DeviceUsage, request device.C
 		var quota *combinationQuota
 		quotaRejected := false
 		// If all candidates fit together, every subset fits and scoring needs no quota checks.
-		if !podQuotaUsage(pod, allocated, tmpDevs[k.Type]).fits(pod) {
-			base := podQuotaUsage(pod, allocated, nil)
+		if !podQuotaUsage(sched, tmpDevs[k.Type]).fits(sched) {
+			base := podQuotaUsage(sched, nil)
 			quota = &combinationQuota{cost: make(map[string]quotaUsage, len(tmpDevs[k.Type]))}
 			for _, c := range tmpDevs[k.Type] {
 				// Collapsed usage is additive across UUIDs. Init usage on this UUID
 				// may already cover part or all of the request, so cache the increment.
-				with := podQuotaUsage(pod, allocated, device.ContainerDevices{c})
+				with := podQuotaUsage(sched, device.ContainerDevices{c})
 				quota.cost[c.UUID] = quotaUsage{with.mem - base.mem, with.cores - base.cores}
 			}
 			quota.fits = func(added quotaUsage) bool {
-				ok := base.plus(added).fits(pod)
+				ok := base.plus(added).fits(sched)
 				quotaRejected = quotaRejected || !ok
 				return ok
 			}
 		}
 		if best, ok := bestLinkedCombination(devices, tmpDevs[k.Type], int(originReq), assertNuma(pod.GetAnnotations()), quota); ok {
 			// Quota may have changed while scoring; recheck the selected allocation.
-			if !podQuotaUsage(pod, allocated, best).fits(pod) {
+			if !podQuotaUsage(sched, best).fits(sched) {
 				reason[common.ResourceQuotaNotFit]++
 				return false, tmpDevs, common.GenReason(reason, len(devices))
 			}

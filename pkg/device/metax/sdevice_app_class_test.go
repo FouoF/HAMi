@@ -32,7 +32,7 @@ func placeContainers(t *testing.T, dev *MetaxSDevices, devices []*device.DeviceU
 	t.Helper()
 	allocated := &device.PodDevices{}
 	for _, req := range reqs {
-		fit, tmp, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, allocated)
+		fit, tmp, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), devices, req)
 		if !fit {
 			return false, reason, allocated
 		}

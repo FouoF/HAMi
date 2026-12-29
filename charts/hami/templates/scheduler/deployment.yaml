@@ -1,7 +1,20 @@
+{{- $framework := eq .Values.scheduler.mode "framework" -}}
+{{- if not (has .Values.scheduler.mode (list "extender" "framework")) }}
+{{- fail "scheduler.mode must be extender or framework" }}
+{{- end }}
+{{- if and $framework (not .Values.scheduler.kubeScheduler.enabled) }}
+{{- fail "scheduler.mode=framework requires scheduler.kubeScheduler.enabled" }}
+{{- end }}
+{{- if and $framework (lt (int .Values.scheduler.framework.scoreWeight) 1) }}
+{{- fail "scheduler.framework.scoreWeight must be positive" }}
+{{- end }}
+{{- if and $framework (lt (int (regexReplaceAll "[^0-9]" .Capabilities.KubeVersion.Minor "")) 22) }}
+{{- fail "Framework mode requires KubeSchedulerConfiguration" }}
+{{- end }}
 {{- /* The extender and the cluster-facing endpoints are two listeners in one
        pod, so sharing a port means the second bind fails and the scheduler
        never starts. Catch it at template time rather than in a crash loop. */}}
-{{- if eq (int (.Values.scheduler.extenderPort | default 9444)) (int (.Values.scheduler.service.httpTargetPort | default 9443)) }}
+{{- if and (not $framework) (eq (int (.Values.scheduler.extenderPort | default 9444)) (int (.Values.scheduler.service.httpTargetPort | default 9443))) }}
 {{- fail "scheduler.extenderPort and scheduler.service.httpTargetPort must be different ports" }}
 {{- end }}
 apiVersion: apps/v1
@@ -51,7 +64,7 @@ spec:
       {{- end }}
       {{- include "hami.scheduler.extender.imagePullSecrets" . | nindent 6 }}
       containers:
-        {{- if .Values.scheduler.kubeScheduler.enabled }}
+        {{- if and .Values.scheduler.kubeScheduler.enabled (not $framework) }}
         - name: kube-scheduler
           image: {{ include "hami.scheduler.kubeScheduler.image" . }}
           imagePullPolicy: {{ .Values.scheduler.kubeScheduler.image.pullPolicy }}
@@ -88,7 +101,7 @@ spec:
             timeoutSeconds: 15
           {{- end }}
         {{- end }}
-        - name: vgpu-scheduler-extender
+        - name: {{ ternary "scheduler-framework" "vgpu-scheduler-extender" $framework }}
           image: {{ include "hami.scheduler.extender.image" . }}
           imagePullPolicy: {{ .Values.scheduler.extender.image.pullPolicy }}
           {{- if .Values.platform.openshift }}
@@ -142,7 +155,54 @@ spec:
           {{- end }}
           {{- end }}
           command:
+            {{- if $framework }}
+            - scheduler-framework
+            {{- if .Values.devices.ascend.enabled }}
+            - --enable-ascend=true
+            {{- end }}
+            {{- if .Values.devices.iluvatar.enabled }}
+            - --enable-iluvatar=true
+            {{- end }}
+            - --config=/config/config.yaml
+            - --device-config-file=/device-config.yaml
+            - --hami-scheduler-name={{ .Values.schedulerName }}
+            - --hami-http-address=0.0.0.0:{{ .Values.scheduler.service.httpTargetPort | default 9443 }}
+            - --hami-metrics-address={{ .Values.scheduler.metricsBindAddress }}
+            - --legacy-metrics={{ .Values.legacyMetrics }}
+            {{- if .Values.scheduler.framework.podGroupPlacement }}
+            - --feature-gates=GenericWorkload=true,TopologyAwareWorkloadScheduling=true
+            {{- end }}
+            {{- with .Values.scheduler.framework.topologyTierLabels }}
+            - --topology-tier-labels={{ . }}
+            {{- end }}
+            - --device-preemption={{ .Values.scheduler.preemption.enabled }}
+            - --device-plugin-namespace={{ include "hami-vgpu.namespace" . }}
+            - --device-plugin-service-account={{ include "hami-vgpu.device-plugin" . }}
+            - --gpu-reservations={{ .Values.scheduler.gpuReservations.enabled }}
+            - --node-scheduler-policy={{ .Values.scheduler.defaultSchedulerPolicy.nodeSchedulerPolicy }}
+            - --gpu-scheduler-policy={{ .Values.scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy }}
+            - --force-overwrite-default-scheduler={{ .Values.scheduler.forceOverwriteDefaultScheduler }}
+            {{- if .Values.scheduler.admissionWebhook.enabled }}
+            - --hami-cert-file=/tls/tls.crt
+            - --hami-key-file=/tls/tls.key
+            {{- end }}
+            {{- if .Values.scheduler.nodeLabelSelector }}
+            - --node-label-selector={{ range $i, $key := (keys .Values.scheduler.nodeLabelSelector | sortAlpha) }}{{ if $i }},{{ end }}{{ $key }}={{ index $.Values.scheduler.nodeLabelSelector $key }}{{ end }}
+            {{- end }}
+            {{- if ne (toString .Values.scheduler.nodeLockRetryTimeout) "" }}
+            - --node-lock-retry-timeout={{ .Values.scheduler.nodeLockRetryTimeout }}
+            {{- end }}
+            {{- range .Values.scheduler.framework.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- else }}
             - scheduler
+            {{- if .Values.devices.ascend.enabled }}
+            - --enable-ascend=true
+            {{- end }}
+            {{- if .Values.devices.iluvatar.enabled }}
+            - --enable-iluvatar=true
+            {{- end }}
             {{- if .Values.scheduler.admissionWebhook.enabled }}
             - --http_bind=0.0.0.0:{{ .Values.scheduler.service.httpTargetPort | default 9443 }}
             - --cert_file=/tls/tls.crt
@@ -173,12 +233,6 @@ spec:
             - --leader-elect-resource-namespace={{ include "hami-vgpu.namespace" . }}
             - --device-plugin-namespace={{ include "hami-vgpu.namespace" . }}
             - --device-plugin-service-account={{ include "hami-vgpu.device-plugin" . }}
-            {{- if .Values.devices.ascend.enabled }}
-            - --enable-ascend=true
-            {{- end }}
-            {{- if .Values.devices.iluvatar.enabled }}
-            - --enable-iluvatar=true
-            {{- end }}
             {{- if .Values.scheduler.nodeLabelSelector }}
             - --node-label-selector={{- $first := true -}}
               {{- range $key, $value := .Values.scheduler.nodeLabelSelector -}}
@@ -209,6 +263,7 @@ spec:
             {{- range .Values.scheduler.extender.extraArgs }}
             - {{ . }}
             {{- end }}
+          {{- end }}
           ports:
             {{- if .Values.scheduler.admissionWebhook.enabled }}
             - name: https
@@ -225,6 +280,10 @@ spec:
           resources:
           {{- toYaml .Values.scheduler.extender.resources | nindent 12 }}
           volumeMounts:
+            {{- if $framework }}
+            - name: scheduler-config
+              mountPath: /config
+            {{- end }}
             - name: device-config
               mountPath: /device-config.yaml
               subPath: device-config.yaml
@@ -251,7 +310,7 @@ spec:
           {{- if .Values.scheduler.leaderElect }}
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: {{ ternary "/healthz" "/readyz" $framework }}
               {{- if .Values.scheduler.admissionWebhook.enabled }}
               port: https
               scheme: HTTPS

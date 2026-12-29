@@ -426,7 +426,7 @@ func TestFit(t *testing.T) {
 					Annotations: map[string]string{common.DeviceCordonAnnotation: test.cordoned},
 				}}}
 			}
-			fit, got, reason := dev.Fit(test.devices, request, test.pod, nodeInfo, nil)
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(test.pod, nodeInfo, nil), test.devices, request)
 			assert.Equal(t, fit, test.wantChips != nil)
 			if !fit {
 				assert.Equal(t, len(got), 0)
@@ -458,7 +458,7 @@ func TestAddResourceUsage(t *testing.T) {
 // writes, so it has to decode back to the devices Fit allocated.
 func TestPatchAnnotationsRoundTrip(t *testing.T) {
 	dev := newBackend()
-	fit, allocated, _ := dev.Fit(freeChips(4), device.ContainerDeviceRequest{Nums: 4, Type: GoogleTPUDevice}, nil, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(nil, nil, nil), freeChips(4), device.ContainerDeviceRequest{Nums: 4, Type: GoogleTPUDevice})
 	assert.Assert(t, fit)
 
 	annotations := map[string]string{}

@@ -1409,7 +1409,7 @@ func TestDevices_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if fit != test.wantFit {
 				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 			}
@@ -1555,7 +1555,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, ok, tt.wantOk)
 		})
 	}
@@ -1567,7 +1567,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1000,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -1582,7 +1582,7 @@ func TestFit_CoresValidation(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -1945,13 +1945,13 @@ func TestDCURegisterAnnotationFits(t *testing.T) {
 		Health:    infos[0].Health,
 		Numa:      infos[0].Numa,
 	}
-	fit, got, reason := dev.Fit([]*device.DeviceUsage{usage}, req, pod, nil, nil)
+	fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{usage}, req)
 	assert.Assert(t, fit, reason)
 	assert.Equal(t, got[HygonHCUDevice][0].UUID, "DCU-TPXS300010100401")
 
 	hcuCfg := HygonConfig{ResourcePrefix: "hcu"}
 	assert.NilError(t, hcuCfg.Apply())
-	fit, _, reason = dev.Fit([]*device.DeviceUsage{usage}, req, pod, nil, nil)
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{usage}, req)
 	assert.Assert(t, !fit)
 	assert.Assert(t, strings.Contains(reason, "CardTypeMismatch"), reason)
 }

@@ -29,7 +29,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 )
 
-// sortedDevices mirrors what fitInDevices does: it wraps the devices in a
+// sortedDevices mirrors what allocator.FitInDevices does: it wraps the devices in a
 // DeviceUsageList (carrying Policy and NumaBind), sorts them, and returns the
 // sorted device slice in the same order Fit() will iterate.
 func sortedDevices(devs []*device.DeviceUsage, scores []float32, policyName string, numaBind bool) []*device.DeviceUsage {
@@ -77,11 +77,11 @@ func TestNumaBindSortPreservesAffinity(t *testing.T) {
 	}}
 
 	// Without NUMA grouping the same-NUMA run is broken and Fit fails.
-	unfit, _, _ := nv.Fit(sortedDevices(devs, scores, "spread", false), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	unfit, _, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), sortedDevices(devs, scores, "spread", false), req)
 	assert.Equal(t, unfit, false)
 
 	// With NUMA grouping (our fix) the two NUMA-0 devices stay contiguous and fit.
-	fit, result, _ := nv.Fit(sortedDevices(devs, scores, "spread", true), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), sortedDevices(devs, scores, "spread", true), req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[nvidia.NvidiaGPUDevice]), 2)
 	for _, r := range result[nvidia.NvidiaGPUDevice] {
@@ -107,7 +107,7 @@ func TestScorePrimarySelectsAcrossNuma(t *testing.T) {
 	req := device.ContainerDeviceRequest{Nums: 1, Memreq: 100, Coresreq: 10, Type: nvidia.NvidiaGPUDevice}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{}}
 
-	fit, result, _ := nv.Fit(sortedDevices(devs, scores, "spread", false), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), sortedDevices(devs, scores, "spread", false), req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[nvidia.NvidiaGPUDevice]), 1)
 	assert.Equal(t, result[nvidia.NvidiaGPUDevice][0].UUID, "P_n0")

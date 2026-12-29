@@ -452,7 +452,7 @@ func (s *Scheduler) nominatedBeside(task *corev1.Pod, reservations []*gpuReserva
 		if !ok || uid == task.UID || podPriority(live) < podPriority(task) {
 			continue
 		}
-		if i := slices.IndexFunc(reservations, func(r *gpuReservation) bool { return r.covers(live, nominated, planned.devices) }); i >= 0 {
+		if i := slices.IndexFunc(reservations, func(r *gpuReservation) bool { return r.Covers(live, nominated, planned.devices) }); i >= 0 {
 			reservations = slices.Delete(slices.Clone(reservations), i, i+1)
 			continue
 		}

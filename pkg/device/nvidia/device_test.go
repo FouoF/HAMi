@@ -1382,7 +1382,7 @@ func TestDevices_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if fit != test.wantFit {
 				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 			}
@@ -1429,7 +1429,7 @@ func TestFit_DeviceCordon(t *testing.T) {
 	}
 
 	t.Run("cordoned device is skipped, healthy sibling still fits", func(t *testing.T) {
-		fit, result, reason := dev.Fit(newDevices(), request, pod, nodeWithCordon("dev-1, "), &device.PodDevices{})
+		fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, nodeWithCordon("dev-1, "), &device.PodDevices{}), newDevices(), request)
 		if !fit {
 			t.Fatalf("expected fit, got reason: %s", reason)
 		}
@@ -1439,7 +1439,7 @@ func TestFit_DeviceCordon(t *testing.T) {
 	})
 
 	t.Run("all devices cordoned fails with CardCordoned reason", func(t *testing.T) {
-		fit, _, reason := dev.Fit(newDevices(), request, pod, nodeWithCordon("dev-0,dev-1"), &device.PodDevices{})
+		fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nodeWithCordon("dev-0,dev-1"), &device.PodDevices{}), newDevices(), request)
 		if fit {
 			t.Fatal("expected no fit, all devices are cordoned")
 		}
@@ -1453,7 +1453,7 @@ func TestFit_DeviceCordon(t *testing.T) {
 		devices[1].Used = 1
 		devices[1].Usedcores = 50
 		devices[1].Usedmem = 64
-		fit, result, _ := dev.Fit(devices, request, pod, nodeWithCordon("dev-1"), &device.PodDevices{})
+		fit, result, _ := dev.Fit(device.NewSchedulingContext(pod, nodeWithCordon("dev-1"), &device.PodDevices{}), devices, request)
 		if !fit {
 			t.Fatal("expected fit onto the non-cordoned device")
 		}
@@ -1470,7 +1470,7 @@ func TestFit_DeviceCordon(t *testing.T) {
 			"node present, annotation absent": {Node: &corev1.Node{}},
 			"NodeInfo.Node is nil":            {},
 		} {
-			fit, _, reason := dev.Fit(newDevices(), request, pod, ni, &device.PodDevices{})
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, ni, &device.PodDevices{}), newDevices(), request)
 			if !fit {
 				t.Errorf("%s: expected fit, got reason: %s", name, reason)
 			}
@@ -2405,12 +2405,12 @@ func TestZeroMemoryPercentageIsAccountedAsWholeCard(t *testing.T) {
 	}
 	req, _ := dev.GenerateResourceRequests(ctr)
 
-	fit, result, reason := dev.Fit(newCard(0), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newCard(0), req)
 	assert.Assert(t, fit, "empty card should fit, reason: %s", reason)
 	// must book the whole card, not 0
 	assert.Equal(t, int64(11264), result[NvidiaGPUDevice][0].Usedmem)
 
-	fit, _, reason = dev.Fit(newCard(11260), req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), newCard(11260), req)
 	assert.Assert(t, !fit, "an almost full card must not fit")
 	assert.Assert(t, strings.Contains(reason, "CardInsufficientMemory"), "reason: %s", reason)
 }
@@ -3158,7 +3158,7 @@ func TestFit_NumaSwitching(t *testing.T) {
 			Annotations: map[string]string{NumaBind: "true"},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	assert.Equal(t, result[NvidiaGPUDevice][0].UUID, "dev-1")
@@ -3182,14 +3182,14 @@ func TestFit_MutexPolicy(t *testing.T) {
 
 	// mutex skips the used device and allocates only the idle one.
 	one := device.ContainerDeviceRequest{Nums: 1, Memreq: 100, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, _ := nv.Fit(devices, one, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, one)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 1)
 	assert.Equal(t, result[NvidiaGPUDevice][0].UUID, "idle")
 
 	// mutex cannot satisfy 2 cards when only one device is idle.
 	two := device.ContainerDeviceRequest{Nums: 2, Memreq: 100, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, _, _ = nv.Fit(devices, two, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ = nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, two)
 	assert.Equal(t, fit, false)
 }
 
@@ -3216,7 +3216,7 @@ func TestFit_MigPercentageRequestRejectsUndersizedTemplate(t *testing.T) {
 		},
 	}
 	req := device.ContainerDeviceRequest{Nums: 1, MemPercentagereq: 50, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, _, _ := nv.Fit(devices, req, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, _ := nv.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 }
 
@@ -3238,7 +3238,7 @@ func TestFit_TopologyExactMatch(t *testing.T) {
 			Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 }
@@ -3271,7 +3271,7 @@ func TestFit_TopologyWorstSingleCard(t *testing.T) {
 			Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 1)
 	assert.Equal(t, result[NvidiaGPUDevice][0].UUID, "dev-1")
@@ -3305,7 +3305,7 @@ func TestFit_TopologyBestCombination(t *testing.T) {
 			Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	uuids := map[string]bool{}
@@ -3344,7 +3344,7 @@ func TestFit_TopologyBestCombinationZeroScores(t *testing.T) {
 			Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 }
@@ -3380,7 +3380,7 @@ func TestFit_TopologyNegativeScores(t *testing.T) {
 				Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 			},
 		}
-		fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+		fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 		assert.Equal(t, fit, true)
 		assert.Equal(t, len(result[NvidiaGPUDevice]), 1)
 		assert.Equal(t, result[NvidiaGPUDevice][0].UUID, "dev-0")
@@ -3394,7 +3394,7 @@ func TestFit_TopologyNegativeScores(t *testing.T) {
 				Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 			},
 		}
-		fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+		fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 		assert.Equal(t, fit, true)
 		assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 		uuids := map[string]bool{}
@@ -3535,7 +3535,7 @@ func TestFit_TopologyNVLinkTiebreak(t *testing.T) {
 			}
 			req := device.ContainerDeviceRequest{Nums: tt.need, Memreq: 1000, Coresreq: 10, Type: NvidiaGPUDevice}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annos}}
-			fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+			fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 
 			assert.Equal(t, fit, true)
 			assertPickedUUIDs(t, result, tt.need, tt.want, tt.wantWithin)
@@ -3569,7 +3569,7 @@ func TestFit_TopologyMissingPairScoreEntry(t *testing.T) {
 			Annotations: map[string]string{util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String()},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	uuids := map[string]bool{}
 	for _, d := range result[NvidiaGPUDevice] {
@@ -3841,7 +3841,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, ok, tt.wantOk)
 		})
 	}
@@ -4005,7 +4005,7 @@ func TestFit_TopologyMigSpreadsAcrossCardsWithoutScores(t *testing.T) {
 	nodeInfo := migTopologyNodeInfo("dev-0", "dev-1", "dev-2")
 
 	req := device.ContainerDeviceRequest{Nums: 2, Memreq: 10240, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, msg := nv.Fit(devices, req, migTopologyPod(), nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(migTopologyPod(), nodeInfo, &device.PodDevices{}), devices, req)
 
 	assert.Equal(t, fit, true, msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
@@ -4022,7 +4022,7 @@ func TestFit_TopologyMigSpreadsLargeRequest(t *testing.T) {
 	nodeInfo := migTopologyNodeInfo(ids...)
 
 	req := device.ContainerDeviceRequest{Nums: 5, Memreq: 10240, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, msg := nv.Fit(devices, req, migTopologyPod(), nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(migTopologyPod(), nodeInfo, &device.PodDevices{}), devices, req)
 
 	assert.Equal(t, fit, true, msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 5)
@@ -4046,7 +4046,7 @@ func TestFit_TopologyMigBestCombinationWithScores(t *testing.T) {
 	}
 
 	req := device.ContainerDeviceRequest{Nums: 2, Memreq: 10240, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, msg := nv.Fit(devices, req, migTopologyPod(), nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(migTopologyPod(), nodeInfo, &device.PodDevices{}), devices, req)
 
 	assert.Equal(t, fit, true, msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
@@ -4073,7 +4073,7 @@ func TestFit_TopologyMigWorstSingleCard(t *testing.T) {
 	}
 
 	req := device.ContainerDeviceRequest{Nums: 1, Memreq: 10240, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, msg := nv.Fit(devices, req, migTopologyPod(), nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(migTopologyPod(), nodeInfo, &device.PodDevices{}), devices, req)
 
 	assert.Equal(t, fit, true, msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 1)
@@ -4089,7 +4089,7 @@ func TestFit_TopologyMigPacksOneCardWhenNoAlternative(t *testing.T) {
 	nodeInfo := migTopologyNodeInfo("dev-0")
 
 	req := device.ContainerDeviceRequest{Nums: 2, Memreq: 10240, Coresreq: 10, Type: NvidiaGPUDevice}
-	fit, result, msg := nv.Fit(devices, req, migTopologyPod(), nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(migTopologyPod(), nodeInfo, &device.PodDevices{}), devices, req)
 
 	assert.Equal(t, fit, true, msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
@@ -4292,7 +4292,7 @@ func TestFit_TopologyWithNumaBindingSucceedsAcrossBoundaries(t *testing.T) {
 			},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	uuids := map[string]bool{}
@@ -4338,7 +4338,7 @@ func TestFit_TopologyWithNumaBindingPicksBestNumaNode(t *testing.T) {
 			},
 		},
 	}
-	fit, result, _ := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, _ := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	uuids := map[string]bool{}
@@ -4379,7 +4379,7 @@ func TestFit_TopologyWithNumaBindingRejectsSplitCandidates(t *testing.T) {
 			},
 		},
 	}
-	fit, _, reason := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, _, reason := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, "NumaNotFit"), "expected NumaNotFit in reason: %s", reason)
 }
@@ -4415,7 +4415,7 @@ func TestFit_TopologyWithNumaBindingInsufficientCandidatesExcludesNumaNotFit(t *
 			},
 		},
 	}
-	fit, _, reason := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, _, reason := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, !strings.Contains(reason, "NumaNotFit"), "reason should not contain NumaNotFit when candidates are insufficient: %s", reason)
 	assert.Assert(t, strings.Contains(reason, common.AllocatedCardsInsufficientRequest), "expected AllocatedCardsInsufficientRequest in reason: %s", reason)
@@ -4456,7 +4456,7 @@ func TestFit_TopologyWithNumaBindingSingleGPU(t *testing.T) {
 			},
 		},
 	}
-	fit, result, reason := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, reason := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true, "fit should succeed: %s", reason)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 1)
 	assert.Equal(t, result[NvidiaGPUDevice][0].UUID, "dev-0")
@@ -4521,7 +4521,7 @@ func TestFit_TopologyWithNumaBindingTightQuota(t *testing.T) {
 			},
 		},
 	}
-	fit, result, reason := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, reason := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true, "fit should succeed under tight quota: %s", reason)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	uuids := map[string]bool{}
@@ -4547,7 +4547,7 @@ func TestFit_TopologyWithNumaBindingMIGSameCardFallback(t *testing.T) {
 	pod := migTopologyPod()
 	pod.Annotations[NumaBind] = "true"
 
-	fit, result, msg := nv.Fit(devices, req, pod, nodeInfo, &device.PodDevices{})
+	fit, result, msg := nv.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true, "fit should succeed: %s", msg)
 	assert.Equal(t, len(result[NvidiaGPUDevice]), 2)
 	assert.Equal(t, len(distinctUUIDs(result[NvidiaGPUDevice])), 1,
@@ -4580,7 +4580,7 @@ func TestFit_NumaBindingInsufficientCandidatesExcludesNumaNotFit(t *testing.T) {
 			},
 		},
 	}
-	fit, _, reason := nv.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, !strings.Contains(reason, common.NumaNotFit), "unexpected NumaNotFit in reason: %s", reason)
 	assert.Assert(t, strings.Contains(reason, common.ExclusiveDeviceAllocateConflict), "expected ExclusiveDeviceAllocateConflict in reason: %s", reason)

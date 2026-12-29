@@ -1,0 +1,176 @@
+/*
+Copyright 2026 The HAMi Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package devicescheduling
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/informers"
+	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
+	fwk "k8s.io/kube-scheduler/framework"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
+)
+
+func NewWithHandle(ctx context.Context, h fwk.Handle) (*Plugin, error) {
+	p := New(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h)
+	p.recorder = h.EventRecorder()
+	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
+		return nil, err
+	}
+	if config.GPUReservations {
+		if err := p.watchReservations(h); err != nil {
+			return nil, err
+		}
+	}
+	p.recoverInitial(h.ProfileName())
+	p.startRemoteGPU(h.SharedInformerFactory().Core().V1().Pods().Informer().HasSynced)
+	return p, nil
+}
+
+func deleted[T any](obj any) *T {
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	value, ok := obj.(*T)
+	if !ok {
+		klog.ErrorS(fmt.Errorf("unexpected object %T", obj), "Cannot process informer deletion")
+		return nil
+	}
+	return value
+}
+
+func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) error {
+	core := factory.Core().V1()
+	nodes := core.Nodes().Informer()
+	pods := core.Pods().Informer()
+	p.pods = core.Pods().Lister()
+	quotas := core.ResourceQuotas().Informer()
+	onPod := func(obj any) {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			return
+		}
+		if err := p.allocations.Observe(pod); err != nil {
+			klog.ErrorS(err, "Cannot reconstruct device allocation", "pod", klog.KObj(pod), "node", pod.Spec.NodeName)
+		}
+	}
+	onNode := func(obj any) {
+		node, ok := obj.(*corev1.Node)
+		if !ok {
+			return
+		}
+		if !labels.SelectorFromSet(config.NodeLabelSelector).Matches(labels.Set(node.Labels)) {
+			p.allocations.RemoveInventory(node.Name)
+			return
+		}
+		info := &device.NodeInfo{ID: node.Name, Node: node, Devices: make(map[string][]device.DeviceInfo)}
+		for vendor, backend := range device.GetDevices() {
+			ds, err := backend.GetNodeDevices(*node.DeepCopy())
+			if err != nil {
+				klog.V(5).InfoS("No usable inventory", "node", node.Name, "vendor", vendor, "reason", err)
+				continue
+			}
+			if len(ds) == 0 {
+				continue
+			}
+			healthy, _ := backend.CheckHealth(vendor, node.DeepCopy())
+			if !healthy {
+				continue
+			}
+			for _, d := range ds {
+				info.Devices[vendor] = append(info.Devices[vendor], *d)
+			}
+		}
+		if len(info.Devices) == 0 {
+			p.allocations.RemoveInventory(node.Name)
+			return
+		}
+		p.allocations.SetInventory(info)
+		p.lastSync.Store(time.Now().Unix())
+	}
+	// A resync also picks up changes to a remote pool that do not update
+	// the annotations of the node on which a client runs.
+	nodeReg, err := nodes.AddEventHandlerWithResyncPeriod(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: onNode, UpdateFunc: func(_, obj any) { onNode(obj) }, DeleteFunc: func(obj any) {
+			if n := deleted[corev1.Node](obj); n != nil {
+				p.allocations.RemoveInventory(n.Name)
+			}
+		},
+	}, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	podReg, err := pods.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: onPod, UpdateFunc: func(old, obj any) {
+			previous, ok := old.(*corev1.Pod)
+			current, valid := obj.(*corev1.Pod)
+			if ok && valid && previous.UID != current.UID {
+				if config.GPUReservations {
+					p.deletedOwners.Add(previous.UID, time.Now())
+				}
+				p.allocations.Delete(previous.UID)
+			}
+			onPod(obj)
+		},
+		DeleteFunc: func(obj any) {
+			if pod := deleted[corev1.Pod](obj); pod != nil {
+				if config.GPUReservations {
+					p.deletedOwners.Add(pod.UID, time.Now())
+				}
+				p.allocations.Delete(pod.UID)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	q := p.allocations.Quota()
+	quotaReg, err := quotas.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if quota, ok := obj.(*corev1.ResourceQuota); ok {
+				q.AddQuota(quota)
+			}
+		},
+		UpdateFunc: func(old, obj any) {
+			previous, ok := old.(*corev1.ResourceQuota)
+			current, valid := obj.(*corev1.ResourceQuota)
+			if ok && valid {
+				q.UpdateQuota(previous, current)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if quota := deleted[corev1.ResourceQuota](obj); quota != nil {
+				q.DelQuota(quota)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	for _, reg := range []toolscache.ResourceEventHandlerRegistration{nodeReg, podReg, quotaReg} {
+		p.synced = append(p.synced, reg.HasSyncedChecker().Done())
+	}
+	return nil
+}

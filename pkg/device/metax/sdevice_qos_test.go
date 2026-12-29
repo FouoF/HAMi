@@ -131,7 +131,7 @@ func TestFitKeepsQosPolicyIsolationForOccupiedCard(t *testing.T) {
 		card.Usedcores += 20
 		card.PodInfos = []*device.PodInfo{otherPod}
 
-		fit, _, reason = dev.Fit([]*device.DeviceUsage{card}, req, pod, &device.NodeInfo{}, allocated)
+		fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), []*device.DeviceUsage{card}, req)
 		assert.Equal(t, fit, false)
 		assert.Equal(t, reason, "1/1 "+CardQosPolicyMismatch)
 	})

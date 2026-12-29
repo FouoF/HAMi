@@ -53,6 +53,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/mthreads"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/remotegpu"
+	hamiadmission "github.com/Project-HAMi/HAMi/pkg/scheduler/admission"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
@@ -576,7 +577,7 @@ func TestFitResourceQuota(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := fitResourceQuota(tc.pod)
+			err := hamiadmission.FitResourceQuota(tc.pod)
 			if (err == nil) != tc.fit {
 				t.Errorf("Expected fit=%v, but got error: %v", tc.fit, err)
 			}
@@ -669,10 +670,10 @@ func TestFitResourceQuotaScopedQuota(t *testing.T) {
 			},
 		}
 	}
-	if err := fitResourceQuota(pod("high")); err == nil {
+	if err := hamiadmission.FitResourceQuota(pod("high")); err == nil {
 		t.Error("a high pod asking for 8000 MiB passed a 2000 MiB quota scoped to high")
 	}
-	if err := fitResourceQuota(pod("low")); err != nil {
+	if err := hamiadmission.FitResourceQuota(pod("low")); err != nil {
 		t.Errorf("a low pod was denied by a quota scoped to high: %v", err)
 	}
 }
@@ -777,8 +778,8 @@ func TestFitResourceQuotaNonNvidia(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := fitResourceQuota(tc.pod); (err == nil) != tc.fit {
-				t.Errorf("fitResourceQuota() error = %v, want fit %v", err, tc.fit)
+			if err := hamiadmission.FitResourceQuota(tc.pod); (err == nil) != tc.fit {
+				t.Errorf("hamiadmission.FitResourceQuota() error = %v, want fit %v", err, tc.fit)
 			}
 		})
 	}
@@ -882,8 +883,8 @@ func TestFitResourceQuotaAMDCoresAreNotComparedAsPercent(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := fitResourceQuota(tc.pod); (err == nil) != tc.fit {
-				t.Errorf("fitResourceQuota() error = %v, want fit %v", err, tc.fit)
+			if err := hamiadmission.FitResourceQuota(tc.pod); (err == nil) != tc.fit {
+				t.Errorf("hamiadmission.FitResourceQuota() error = %v, want fit %v", err, tc.fit)
 			}
 		})
 	}
@@ -987,8 +988,8 @@ func TestFitResourceQuotaMetaxOnlineDoesNotChargeCores(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := fitResourceQuota(tc.pod); (err == nil) != tc.fit {
-				t.Errorf("fitResourceQuota() error = %v, want fit %v", err, tc.fit)
+			if err := hamiadmission.FitResourceQuota(tc.pod); (err == nil) != tc.fit {
+				t.Errorf("hamiadmission.FitResourceQuota() error = %v, want fit %v", err, tc.fit)
 			}
 		})
 	}
@@ -1015,11 +1016,11 @@ func TestFitResourceQuotaAWSNeuronCoreRequest(t *testing.T) {
 			}},
 		}}},
 	}
-	if err := fitResourceQuota(pod); err == nil {
+	if err := hamiadmission.FitResourceQuota(pod); err == nil {
 		t.Fatal("six requested NeuronCores must exceed a five-core quota")
 	}
 	pod.Spec.Containers[0].Resources.Limits["aws.amazon.com/neuroncore"] = resource.MustParse("4")
-	if err := fitResourceQuota(pod); err != nil {
+	if err := hamiadmission.FitResourceQuota(pod); err != nil {
 		t.Fatal("four requested NeuronCores should fit a five-core quota")
 	}
 	quota.AddUsage(pod, device.PodDevices{awsneuron.AWSNeuronDevice: {{
@@ -1062,8 +1063,8 @@ func TestFitResourceQuotaCountsEveryDevice(t *testing.T) {
 	pod.Spec.Containers[0].Resources.Limits["cambricon.com/mlu"] = resource.MustParse("2")
 
 	// 2 x 40 units is 80, past the 60 unit limit, even though one device fits.
-	if err := fitResourceQuota(pod); err == nil {
-		t.Errorf("fitResourceQuota() = nil error, want a denial: two devices should each count against the quota: %v", err)
+	if err := hamiadmission.FitResourceQuota(pod); err == nil {
+		t.Errorf("hamiadmission.FitResourceQuota() = nil error, want a denial: two devices should each count against the quota: %v", err)
 	}
 }
 
@@ -1102,8 +1103,8 @@ func TestFitResourceQuotaAllowsZeroCount(t *testing.T) {
 		},
 	}
 
-	if err := fitResourceQuota(pod); err != nil {
-		t.Errorf("fitResourceQuota() = %v, want nil: a zero count means no device is requested, not an invalid request", err)
+	if err := hamiadmission.FitResourceQuota(pod); err != nil {
+		t.Errorf("hamiadmission.FitResourceQuota() = %v, want nil: a zero count means no device is requested, not an invalid request", err)
 	}
 }
 
@@ -1177,12 +1178,12 @@ func TestFitResourceQuotaAscendMemoryFactor(t *testing.T) {
 	}
 
 	// 4096 x factor 4 is 16384, against a limit of 8192 x 4 = 32768.
-	if err := fitResourceQuota(ascendPod("4096")); err != nil {
-		t.Errorf("fitResourceQuota() = %v, want nil: the limit must be scaled by the same factor as the request", err)
+	if err := hamiadmission.FitResourceQuota(ascendPod("4096")); err != nil {
+		t.Errorf("hamiadmission.FitResourceQuota() = %v, want nil: the limit must be scaled by the same factor as the request", err)
 	}
 	// 8192 x 4 is 32768 used against 32768 available, and 8193 pushes it over.
-	if err := fitResourceQuota(ascendPod("8193")); err == nil {
-		t.Error("fitResourceQuota() = nil error, want a denial: the request exceeds the scaled limit")
+	if err := hamiadmission.FitResourceQuota(ascendPod("8193")); err == nil {
+		t.Error("hamiadmission.FitResourceQuota() = nil error, want a denial: the request exceeds the scaled limit")
 	}
 }
 
@@ -1472,7 +1473,7 @@ func TestFitResourceQuota_InitContainerPeakSequence(t *testing.T) {
 
 	// Step 1: Pod1 (init 20000, app 10000) should be allowed
 	pod1 := makePod("pod1", 20000, 10000)
-	if err := fitResourceQuota(pod1); err != nil {
+	if err := hamiadmission.FitResourceQuota(pod1); err != nil {
 		t.Fatalf("Step 1 failed: pod1 should be allowed (peak 20000 ≤ 30000): %v", err)
 	}
 
@@ -1487,7 +1488,7 @@ func TestFitResourceQuota_InitContainerPeakSequence(t *testing.T) {
 
 	// Step 2: Pod2 (same) must be DENIED
 	pod2 := makePod("pod2", 20000, 10000)
-	if err := fitResourceQuota(pod2); err == nil {
+	if err := hamiadmission.FitResourceQuota(pod2); err == nil {
 		t.Fatal("Step 2 failed: pod2 should be denied (total used 20000 + request 20000 > 30000)")
 	}
 
@@ -1499,7 +1500,7 @@ func TestFitResourceQuota_InitContainerPeakSequence(t *testing.T) {
 	}
 
 	// Now pod2 should be allowed
-	if err := fitResourceQuota(pod2); err != nil {
+	if err := hamiadmission.FitResourceQuota(pod2); err != nil {
 		t.Fatalf("Step 3 failed: pod2 should be allowed after pod1 init finished (total 10000+20000=30000): %v", err)
 	}
 }
@@ -1627,8 +1628,8 @@ func TestFitResourceQuota_SidecarOrdering(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := fitResourceQuota(tc.pod); (err == nil) != tc.fit {
-				t.Errorf("fitResourceQuota() error = %v, want fit %v", err, tc.fit)
+			if err := hamiadmission.FitResourceQuota(tc.pod); (err == nil) != tc.fit {
+				t.Errorf("hamiadmission.FitResourceQuota() error = %v, want fit %v", err, tc.fit)
 			}
 		})
 	}
@@ -1807,7 +1808,7 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 
 	t.Run("inactive policy leaves affinity unchanged", func(t *testing.T) {
 		pod := newPod("binpack", map[string]string{util.TaskIDLabel: "task-1"}, nil)
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 		if pod.Spec.Affinity != nil {
 			t.Fatalf("unexpected affinity: %#v", pod.Spec.Affinity)
 		}
@@ -1815,7 +1816,7 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 
 	t.Run("missing task id leaves affinity unchanged", func(t *testing.T) {
 		pod := newPod("superpod", nil, nil)
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 		if pod.Spec.Affinity != nil {
 			t.Fatalf("unexpected affinity: %#v", pod.Spec.Affinity)
 		}
@@ -1823,7 +1824,7 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 
 	t.Run("creates required affinity for task", func(t *testing.T) {
 		pod := newPod("binpack,superpod", map[string]string{util.TaskIDLabel: "task-1"}, nil)
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 		if pod.Spec.Affinity == nil || pod.Spec.Affinity.PodAffinity == nil {
 			t.Fatal("expected pod affinity to be initialized")
 		}
@@ -1846,8 +1847,8 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{userTerm},
 			},
 		})
-		injectSuperpodAffinity(pod)
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 
 		terms := pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 		if len(terms) != 2 {
@@ -1870,7 +1871,7 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{existing},
 			},
 		})
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 		terms := pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 		if len(terms) != 2 || terms[0].LabelSelector.MatchLabels[util.TaskIDLabel] != "task-2" ||
 			terms[1].LabelSelector.MatchLabels[util.TaskIDLabel] != "task-1" {
@@ -1890,7 +1891,7 @@ func TestInjectSuperpodAffinity(t *testing.T) {
 				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{existing},
 			},
 		})
-		injectSuperpodAffinity(pod)
+		hamiadmission.InjectSuperpodAffinity(pod)
 		terms := pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 		if len(terms) != 1 || terms[0].LabelSelector.MatchLabels[util.TaskIDLabel] != "task-1" {
 			t.Fatalf("matching term was changed or duplicated: %#v", terms)
@@ -2901,12 +2902,12 @@ func TestPrivilegedContainerName(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotName, gotOK := privilegedContainerName(tc.pod)
+			gotName, gotOK := hamiadmission.PrivilegedContainerName(tc.pod)
 			if gotOK != tc.wantOK {
-				t.Fatalf("privilegedContainerName() ok = %v, want %v", gotOK, tc.wantOK)
+				t.Fatalf("hamiadmission.PrivilegedContainerName() ok = %v, want %v", gotOK, tc.wantOK)
 			}
 			if gotName != tc.wantName {
-				t.Errorf("privilegedContainerName() name = %q, want %q", gotName, tc.wantName)
+				t.Errorf("hamiadmission.PrivilegedContainerName() name = %q, want %q", gotName, tc.wantName)
 			}
 		})
 	}
@@ -3286,7 +3287,7 @@ func TestAnnotationPolicyCoversGuardedKeys(t *testing.T) {
 	if err := initTestDevices(t, defaultTestDeviceConfig()); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range schedulerOwnedAnnotationKeys() {
+	for _, key := range hamiadmission.SchedulerOwnedAnnotationKeys() {
 		if !perDevice.MatchString(key) && !strings.Contains(ownKeys, "'"+key+"'") {
 			t.Errorf("annotation-policy.yaml does not guard %s on every pod", key)
 		}
@@ -3294,7 +3295,7 @@ func TestAnnotationPolicyCoversGuardedKeys(t *testing.T) {
 	if !strings.Contains(string(raw), "k.startsWith('"+remotegpu.VisibleDevicesAnnoPrefix+"')") {
 		t.Errorf("annotation-policy.yaml does not guard prefix %s on every pod", remotegpu.VisibleDevicesAnnoPrefix)
 	}
-	for _, key := range vendorSchedulerAnnotationKeys() {
+	for _, key := range hamiadmission.VendorSchedulerAnnotationKeys() {
 		// Only the device plugin writes this one, so no scheduler loses it.
 		everyPod := key == cambricon.DsmluProfileAndInstance
 		if strings.Contains(ownKeys, "'"+key+"'") != everyPod || strings.Contains(vendorKeys, "'"+key+"'") == everyPod {

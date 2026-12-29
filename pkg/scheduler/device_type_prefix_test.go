@@ -28,6 +28,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/iluvatar"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -66,7 +67,7 @@ func TestFitInDevicesKeepsModelsWithSharedPrefixApart(t *testing.T) {
 					},
 				}
 				pod := &corev1.Pod{}
-				usage := buildNodeUsage(nodeInfo, pod)
+				usage := allocator.BuildNodeUsage(nodeInfo, pod)
 				usage.Devices.Policy = policy
 				for _, entry := range usage.Devices.DeviceLists {
 					if entry.Device.Type == usedCard {
@@ -76,7 +77,7 @@ func TestFitInDevicesKeepsModelsWithSharedPrefixApart(t *testing.T) {
 				allocated := device.PodDevices{}
 				request := device.ContainerDeviceRequests{"MR-V100": {Nums: 1, Type: "MR-V100", Memreq: 8192, Coresreq: 25}}
 
-				fit, reason := fitInDevices(usage, request, pod, nodeInfo, &allocated, util.DefaultDeviceScoringWeights())
+				fit, reason := allocator.FitInDevices(usage, request, pod, nodeInfo, &allocated, util.DefaultDeviceScoringWeights())
 
 				require.True(t, fit, reason)
 				require.Equal(t, "v100", allocated["MR-V100"][0][0].UUID)

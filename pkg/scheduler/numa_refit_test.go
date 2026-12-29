@@ -27,7 +27,9 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/refit"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -79,7 +81,7 @@ func TestRestrictNodeUsagePreservesPolicyAndOriginal(t *testing.T) {
 	deviceC := makeDevice("GPU-c", 1, nvidia.NvidiaGPUDevice, 1, 10, 40000, 10000, 10, 100)
 	node := refitTestNode("binpack", true, deviceA, deviceB, deviceC)
 
-	restricted := restrictNodeUsage(node, nvidia.NvidiaGPUDevice, []string{"GPU-b", "GPU-c", "GPU-unknown"})
+	restricted := refit.RestrictNodeUsage(node, nvidia.NvidiaGPUDevice, []string{"GPU-b", "GPU-c", "GPU-unknown"})
 
 	assert.Equal(t, len(restricted.Devices.DeviceLists), 2)
 	assert.Equal(t, restricted.Devices.DeviceLists[0].Device.ID, "GPU-b")
@@ -97,7 +99,7 @@ func TestRestrictNodeUsageEmptyAllowedSet(t *testing.T) {
 	node := refitTestNode("binpack", false,
 		makeDevice("GPU-a", 0, nvidia.NvidiaGPUDevice, 0, 10, 40000, 0, 0, 100))
 
-	restricted := restrictNodeUsage(node, nvidia.NvidiaGPUDevice, nil)
+	restricted := refit.RestrictNodeUsage(node, nvidia.NvidiaGPUDevice, nil)
 	assert.Equal(t, len(restricted.Devices.DeviceLists), 0)
 }
 
@@ -123,7 +125,7 @@ func TestFitInRestrictedDevicesMatchesFitOnSmallerNode(t *testing.T) {
 
 			smallerNodeInput := device.PodDevices{}
 			devices := build()
-			smallerFit, smallerReason := fitInDevices(
+			smallerFit, smallerReason := allocator.FitInDevices(
 				refitTestNode(policyName, false, devices[1], devices[2]),
 				refitTestRequest(1, 4096, 10),
 				refitTestPod(nil), &device.NodeInfo{}, &smallerNodeInput,
@@ -145,7 +147,7 @@ func TestFitInRestrictedDevicesHonorsPolicyOrdering(t *testing.T) {
 
 	// Unrestricted binpack prefers the most utilized device that fits.
 	unrestrictedInput := device.PodDevices{}
-	fit, reason := fitInDevices(build(), refitTestRequest(1, 4096, 10),
+	fit, reason := allocator.FitInDevices(build(), refitTestRequest(1, 4096, 10),
 		refitTestPod(nil), &device.NodeInfo{}, &unrestrictedInput,
 		util.DefaultDeviceScoringWeights())
 	assert.Assert(t, fit, "unrestricted fit failed: %s", reason)
@@ -190,7 +192,7 @@ func TestFitInRestrictedDevicesNoOpWhenPickAllowed(t *testing.T) {
 	}
 
 	unrestrictedInput := device.PodDevices{}
-	fit, reason := fitInDevices(build(), refitTestRequest(1, 4096, 10),
+	fit, reason := allocator.FitInDevices(build(), refitTestRequest(1, 4096, 10),
 		refitTestPod(nil), &device.NodeInfo{}, &unrestrictedInput,
 		util.DefaultDeviceScoringWeights())
 	assert.Assert(t, fit, "unrestricted fit failed: %s", reason)
@@ -234,7 +236,7 @@ func TestFitInRestrictedDevicesEmptyAllowedSet(t *testing.T) {
 		util.DefaultDeviceScoringWeights())
 
 	assert.Equal(t, fit, false)
-	assert.Equal(t, reason, AllowedSetUnmatched)
+	assert.Equal(t, reason, refit.AllowedSetUnmatched)
 }
 
 func TestRestrictNodeUsageKeepsOtherDeviceTypes(t *testing.T) {
@@ -244,7 +246,7 @@ func TestRestrictNodeUsageKeepsOtherDeviceTypes(t *testing.T) {
 		makeDevice("GPU-b", 0, nvidia.NvidiaGPUDevice, 0, 10, 40000, 0, 0, 100),
 		otherDevice)
 
-	restricted := restrictNodeUsage(node, nvidia.NvidiaGPUDevice, []string{"GPU-b"})
+	restricted := refit.RestrictNodeUsage(node, nvidia.NvidiaGPUDevice, []string{"GPU-b"})
 
 	// Only the NVIDIA list is restricted; the other vendor's device stays.
 	assert.Equal(t, len(restricted.Devices.DeviceLists), 2)
@@ -265,7 +267,7 @@ func TestFitInRestrictedDevicesUnmatchedAllowedSet(t *testing.T) {
 		util.DefaultDeviceScoringWeights())
 
 	assert.Equal(t, fit, false)
-	assert.Equal(t, reason, AllowedSetUnmatched)
+	assert.Equal(t, reason, refit.AllowedSetUnmatched)
 }
 
 func TestFitInRestrictedDevicesIgnoresOtherTypeRequests(t *testing.T) {
@@ -301,7 +303,7 @@ func TestFitInRestrictedDevicesUsesPodPolicyAnnotation(t *testing.T) {
 		pod := refitTestPod(map[string]string{util.GPUSchedulerPolicyAnnotationKey: policy})
 		// The production caller must hand fitInRestrictedDevices a NodeUsage
 		// freshly built for this pod, so its policy annotation is inherited.
-		node := buildNodeUsage(nodeInfo, pod)
+		node := allocator.BuildNodeUsage(nodeInfo, pod)
 		for _, deviceList := range node.Devices.DeviceLists {
 			used := usedByID[deviceList.Device.ID]
 			deviceList.Device.Used = used
@@ -376,4 +378,8 @@ func TestFitInRestrictedDevicesKeepsNumaBind(t *testing.T) {
 		numaBindPod, &device.NodeInfo{}, &crossNumaInput,
 		util.DefaultDeviceScoringWeights())
 	assert.Equal(t, fit, false)
+}
+
+func fitInRestrictedDevices(node *NodeUsage, requests device.ContainerDeviceRequests, kind string, allowed []string, pod *corev1.Pod, info *device.NodeInfo, input *device.PodDevices, w util.DeviceScoringWeights) (bool, string) {
+	return refit.FitInRestrictedDevices(node, requests, kind, allowed, device.NewSchedulingContext(pod, info, input), input, w)
 }

@@ -69,7 +69,7 @@ func placeDRSPod(t *testing.T, devices []*device.DeviceUsage, pod *corev1.Pod) (
 	for i := range pod.Spec.Containers {
 		req, err := dev.GenerateResourceRequests(&pod.Spec.Containers[i])
 		assert.NilError(t, err)
-		fit, tmp, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &allocated)
+		fit, tmp, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), devices, req)
 		if !fit {
 			return false, reason, allocated
 		}

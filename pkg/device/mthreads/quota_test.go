@@ -75,7 +75,7 @@ func TestFit_WholeCardRequestRespectsMemoryQuota(t *testing.T) {
 			card := &device.DeviceUsage{ID: "mt-0", Type: MthreadsGPUDevice, Health: true,
 				Count: 100, Totalmem: cardMiB, Totalcore: coresPerMthreadsGPU}
 
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{card}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{card}, request)
 			if limit == 0 {
 				assert.Assert(t, !fit)
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)
@@ -134,7 +134,7 @@ func TestFit_MultiCardRequestChargesWholeCards(t *testing.T) {
 				{ID: "mt-1", Index: 1, Type: MthreadsGPUDevice, Health: true, Count: 100, Totalmem: cardMiB, Totalcore: coresPerMthreadsGPU},
 			}
 
-			fit, got, reason := dev.Fit(cards, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 			if !tc.fit {
 				assert.Assert(t, !fit, "two whole cards must not fit a quota of one card")
 				assert.Assert(t, strings.Contains(reason, common.ResourceQuotaNotFit), "reason: %s", reason)
@@ -158,7 +158,7 @@ func TestFit_MultiCardRequestLargerThanTheCard(t *testing.T) {
 		{ID: "mt-1", Index: 1, Type: MthreadsGPUDevice, Health: true, Count: 100, Totalmem: cardMiB, Totalcore: coresPerMthreadsGPU},
 	}
 	request := device.ContainerDeviceRequest{Nums: 2, Type: MthreadsGPUDevice, Memreq: cardMiB + MemoryFactor, Coresreq: coresPerMthreadsGPU}
-	fit, _, reason := (&MthreadsDevices{}).Fit(cards, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := (&MthreadsDevices{}).Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 	assert.Assert(t, !fit)
 	assert.Assert(t, strings.Contains(reason, common.CardInsufficientMemory), "reason: %s", reason)
 }

@@ -45,6 +45,7 @@ mergeF="./_output/coverage/merge.out"
 rm -f ${mergeF}
 cov_file="./_output/coverage/coverage_pkg.txt"
 go test $(go list ./pkg/... ./cmd/...) -short --race -count=1 -covermode=atomic -coverprofile=${cov_file}
+go -C cmd/scheduler-framework test -short -race -count=1 ./...
 cat $cov_file | grep -v mode: | grep -v pkg/version | grep -v fake | grep -v main.go >>${mergeF}
 #merge them
 # The mode line and the profile data have to land in the same file: go tool

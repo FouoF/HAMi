@@ -52,6 +52,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/hygon"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/tecorigin"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
@@ -1353,7 +1354,7 @@ func (m *registerMockDevice) ScoreNode(_ *corev1.Node, _ device.PodSingleDevice,
 func (m *registerMockDevice) AddResourceUsage(_ *corev1.Pod, _ *device.DeviceUsage, _ *device.ContainerDevice) error {
 	return nil
 }
-func (m *registerMockDevice) Fit(_ []*device.DeviceUsage, _ device.ContainerDeviceRequest, _ *corev1.Pod, _ *device.NodeInfo, _ *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (m *registerMockDevice) Fit(_ *device.SchedulingContext, _ []*device.DeviceUsage, _ device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
 	return false, nil, ""
 }
 
@@ -4350,7 +4351,7 @@ func Test_getNodesUsage_NilCandidatesBuildsEveryNode(t *testing.T) {
 // Test_buildNodeUsage_LeavesPodInfosNil documents that the per-device PodInfos
 // slice is not preallocated. Every consumer ranges over it or appends to it.
 func Test_buildNodeUsage_LeavesPodInfosNil(t *testing.T) {
-	usage := buildNodeUsage(testNodeInfo("node1", 1), nil)
+	usage := allocator.BuildNodeUsage(testNodeInfo("node1", 1), nil)
 	assert.Equal(t, len(usage.Devices.DeviceLists), 1)
 	assert.Assert(t, usage.Devices.DeviceLists[0].Device.PodInfos == nil)
 }

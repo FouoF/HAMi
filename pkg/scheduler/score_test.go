@@ -38,6 +38,8 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/kunlun"
 	"github.com/Project-HAMi/HAMi/pkg/device/metax"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	hamiadmission "github.com/Project-HAMi/HAMi/pkg/scheduler/admission"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -91,7 +93,7 @@ func TestAWSNeuronWholeDeviceNodeQuota(t *testing.T) {
 			quota.Quotas[namespace] = &device.DeviceQuota{
 				"aws.amazon.com/neuroncore": &device.Quota{Used: tc.used, Limit: tc.limit, LimitSet: true},
 			}
-			if err := fitResourceQuota(pod); err != nil {
+			if err := hamiadmission.FitResourceQuota(pod); err != nil {
 				t.Fatal("admission should defer whole-device core accounting until node placement")
 			}
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "neuron-node"}}
@@ -109,7 +111,7 @@ func TestAWSNeuronWholeDeviceNodeQuota(t *testing.T) {
 				t.Fatalf("placement fit = %t, want %t (reason: %s)", result.score != nil, tc.fit, result.reason)
 			}
 			if tc.fit {
-				got := neuronReservedCores(pod, result.score.Devices[awsneuron.AWSNeuronDevice])
+				got := allocator.NeuronReservedCores(pod, result.score.Devices[awsneuron.AWSNeuronDevice])
 				if got != tc.limit {
 					t.Fatalf("allocated cores = %d, want %d", got, tc.limit)
 				}
@@ -3881,7 +3883,7 @@ func Test_fitInCertainDevice(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			gpuDevices := &nvidia.NvidiaGPUDevices{}
 
-			result1, result2, result3 := gpuDevices.Fit(getNodeResources(*test.args.node, nvidia.NvidiaGPUDevice), test.args.request, test.args.pod, &device.NodeInfo{}, test.args.allocated)
+			result1, result2, result3 := gpuDevices.Fit(device.NewSchedulingContext(test.args.pod, &device.NodeInfo{}, test.args.allocated), allocator.GetNodeResources(*test.args.node, nvidia.NvidiaGPUDevice), test.args.request)
 			assert.DeepEqual(t, result1, test.want1)
 			assert.DeepEqual(t, result2, test.want2)
 			assert.DeepEqual(t, convertReasonToMap(result3), test.want3)
@@ -4100,7 +4102,7 @@ func Test_fitInDevices(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			viewStatus(test.args.node)
-			result1, result2 := fitInDevices(&test.args.node, test.args.requests, test.args.pod, nil, test.args.devinput, util.DefaultDeviceScoringWeights())
+			result1, result2 := allocator.FitInDevices(&test.args.node, test.args.requests, test.args.pod, nil, test.args.devinput, util.DefaultDeviceScoringWeights())
 			assert.DeepEqual(t, result1, test.want1)
 			assert.DeepEqual(t, result2, test.want2)
 		})
@@ -4120,7 +4122,7 @@ func TestCalcScoreRejectsInvalidDeviceScoringWeights(t *testing.T) {
 }
 
 // TestCalcScoreRecordsNodeInsufficientDeviceReason covers the rejection
-// fitInDevices raises before any device backend runs. It used to be reported as a
+// allocator.FitInDevices raises before any device backend runs. It used to be reported as a
 // bare constant rather than through GenReason, so common.ParseReason dropped it
 // and the pod got no event naming why the node was rejected.
 func TestCalcScoreRecordsNodeInsufficientDeviceReason(t *testing.T) {
@@ -4543,7 +4545,7 @@ func Test_Nvidia_GPU_Topology(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			gpuDevices := &nvidia.NvidiaGPUDevices{}
 
-			result1, result2, result3 := gpuDevices.Fit(getNodeResources(*test.args.node, nvidia.NvidiaGPUDevice), test.args.request, test.args.pod, test.args.nodeInfo, test.args.allocated)
+			result1, result2, result3 := gpuDevices.Fit(device.NewSchedulingContext(test.args.pod, test.args.nodeInfo, test.args.allocated), allocator.GetNodeResources(*test.args.node, nvidia.NvidiaGPUDevice), test.args.request)
 			assert.DeepEqual(t, result1, test.want1)
 			assert.DeepEqual(t, result2, test.want2)
 			assert.DeepEqual(t, result3, test.want3)
@@ -4553,7 +4555,7 @@ func Test_Nvidia_GPU_Topology(t *testing.T) {
 
 // fitMockDevice is a minimal device.Devices implementation whose Fit always
 // succeeds and returns a single device of its own type. Used to exercise
-// fitInDevices with more than one device type in a single container.
+// allocator.FitInDevices with more than one device type in a single container.
 type fitMockDevice struct {
 	typeName string
 	uuid     string
@@ -4583,7 +4585,7 @@ func (m *fitMockDevice) ScoreNode(_ *corev1.Node, _ device.PodSingleDevice, _ []
 func (m *fitMockDevice) AddResourceUsage(_ *corev1.Pod, _ *device.DeviceUsage, _ *device.ContainerDevice) error {
 	return nil
 }
-func (m *fitMockDevice) Fit(_ []*device.DeviceUsage, _ device.ContainerDeviceRequest, _ *corev1.Pod, _ *device.NodeInfo, _ *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (m *fitMockDevice) Fit(_ *device.SchedulingContext, _ []*device.DeviceUsage, _ device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
 	return true, map[string]device.ContainerDevices{
 		m.typeName: {{UUID: m.uuid, Type: m.typeName}},
 	}, ""
@@ -4622,7 +4624,7 @@ func Test_fitInDevices_MultiTypePartition(t *testing.T) {
 	devinput := &device.PodDevices{}
 
 	viewStatus(node)
-	fit, reason := fitInDevices(&node, requests, &corev1.Pod{}, nil, devinput, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(&node, requests, &corev1.Pod{}, nil, devinput, util.DefaultDeviceScoringWeights())
 
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
@@ -5075,7 +5077,7 @@ func Test_calcScore_AllocationRowsStayInLockstep(t *testing.T) {
 // mixedCapacityNode holds two NVIDIA cards of different memory capacity,
 // registered the way the device plugin registers them: the device type is the
 // card's model name, and the vendor is the "NVIDIA" common word the request
-// carries. It goes through buildNodeUsage so the vendor is carried into
+// carries. It goes through allocator.BuildNodeUsage so the vendor is carried into
 // DeviceUsage the same way the scheduler does it.
 func mixedCapacityNode(task *corev1.Pod) *NodeUsage {
 	nodeInfo := &device.NodeInfo{
@@ -5088,7 +5090,7 @@ func mixedCapacityNode(task *corev1.Pod) *NodeUsage {
 				Type: "NVIDIA A100-SXM4-80GB", DeviceVendor: nvidia.NvidiaGPUDevice, Health: true},
 		}},
 	}
-	node := buildNodeUsage(nodeInfo, task)
+	node := allocator.BuildNodeUsage(nodeInfo, task)
 	for _, deviceList := range node.Devices.DeviceLists {
 		if deviceList.Device.ID == "gpu-80g" {
 			deviceList.Device.Used = 1
@@ -5122,7 +5124,7 @@ func TestBinpackPacksSmallerCardOnMixedCapacityNode(t *testing.T) {
 	}
 
 	devinput := &device.PodDevices{}
-	fit, reason := fitInDevices(node, requests, task, nil, devinput, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(node, requests, task, nil, devinput, util.DefaultDeviceScoringWeights())
 	assert.Assert(t, fit, "expected the pod to fit; reason=%s", reason)
 
 	containers := (*devinput)[nvidia.NvidiaGPUDevice]

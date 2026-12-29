@@ -20,12 +20,12 @@ import (
 	"sort"
 	"testing"
 
+	"gotest.tools/v3/assert"
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/amd"
 	"github.com/Project-HAMi/HAMi/pkg/util"
-
-	"gotest.tools/v3/assert"
-	corev1 "k8s.io/api/core/v1"
 )
 
 func TestDeviceUsageListLen(t *testing.T) {
@@ -1041,7 +1041,7 @@ func TestAMDCoreScoreSelectsMostUtilizedGPU(t *testing.T) {
 	sort.Sort(list)
 	sorted := []*device.DeviceUsage{list.DeviceLists[0].Device, list.DeviceLists[1].Device}
 	backend := amd.InitAMDGPUDevice(amd.AMDConfig{})
-	ok, selected, reason := backend.Fit(sorted, req, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+	ok, selected, reason := backend.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), sorted, req)
 	if !ok {
 		t.Fatalf("Fit failed: %s", reason)
 	}
@@ -1107,7 +1107,7 @@ func TestAMDScoreMemoryMatchesFit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			card := &device.DeviceUsage{ID: "gpu-0", Type: amd.AMDDevice, DeviceVendor: amd.AMDDevice, Health: true, Count: 10, Totalcore: 80, Totalmem: tc.total}
 			request := device.ContainerDeviceRequest{Type: amd.AMDDevice, Nums: 1, Memreq: tc.memory, MemPercentagereq: tc.percent}
-			ok, selected, reason := backend.Fit([]*device.DeviceUsage{card}, request, &corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{})
+			ok, selected, reason := backend.Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{card}, request)
 			if !ok {
 				t.Fatalf("Fit failed: %s", reason)
 			}

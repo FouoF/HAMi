@@ -24,51 +24,10 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 )
 
-type NodeUsage struct {
-	Node     *corev1.Node
-	NodeInfo *device.NodeInfo
-	Devices  policy.DeviceUsageList
-}
-
-func (n *NodeUsage) DeepCopy() *NodeUsage {
-	if n == nil {
-		return nil
-	}
-	var nodeInfoCopy *device.NodeInfo
-	if n.NodeInfo != nil {
-		nodeInfoCopy = &device.NodeInfo{
-			ID:      n.NodeInfo.ID,
-			Devices: make(map[string][]device.DeviceInfo, len(n.NodeInfo.Devices)),
-		}
-		if n.NodeInfo.Node != nil {
-			nodeInfoCopy.Node = n.NodeInfo.Node.DeepCopy()
-		}
-		for vendor, devices := range n.NodeInfo.Devices {
-			nodeInfoCopy.Devices[vendor] = device.DeepCopyDeviceInfos(devices)
-		}
-	}
-	return &NodeUsage{
-		Node:     n.Node.DeepCopy(),
-		NodeInfo: nodeInfoCopy,
-		Devices:  n.Devices.DeepCopy(),
-	}
-}
-
-// copyForScoring copies only the device usage, which scoring writes. Node and
-// NodeInfo are shared with n: fitInDevices and device Fit only read them.
-func (n *NodeUsage) copyForScoring() *NodeUsage {
-	if n == nil {
-		return nil
-	}
-	return &NodeUsage{
-		Node:     n.Node,
-		NodeInfo: n.NodeInfo,
-		Devices:  n.Devices.DeepCopy(),
-	}
-}
+type NodeUsage = allocator.NodeUsage
 
 type nodeManager struct {
 	nodes map[string]*device.NodeInfo

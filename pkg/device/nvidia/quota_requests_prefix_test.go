@@ -45,7 +45,7 @@ func TestWholeGPURespectsRequestsPrefixedQuota(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fit, alloc, reason := nv.Fit(devs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		fit, alloc, reason := nv.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devs, req)
 		t.Logf("quota=%snvidia.com/gpumem:1024, request=100%% of 8192MiB, fit=%v, allocation=%+v, reason=%s", prefix, fit, alloc, reason)
 		if fit {
 			t.Fatalf("%s quota must reject full GPU allocation", prefix)

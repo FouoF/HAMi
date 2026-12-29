@@ -191,7 +191,7 @@ func TestFitCgroupTimeSlicingIgnoresCores(t *testing.T) {
 		Mode: CgroupMode,
 	}}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1000, Coresreq: 100}
-	ok, allocated, _ := dev.Fit(inUse, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, allocated, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), inUse, req)
 	require.True(t, ok)
 	got := allocated[NvidiaGPUDevice]
 	require.Len(t, got, 1)
@@ -200,12 +200,12 @@ func TestFitCgroupTimeSlicingIgnoresCores(t *testing.T) {
 
 	overCores := req
 	overCores.Coresreq = 150
-	ok, _, _ = dev.Fit(inUse, overCores, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, _, _ = dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), inUse, overCores)
 	assert.True(t, ok, "a core request above 100 is not a quota on the cgroup backend")
 
 	overMem := req
 	overMem.Memreq = 7001
-	ok, _, reason := dev.Fit(inUse, overMem, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), inUse, overMem)
 	assert.False(t, ok)
 	assert.Contains(t, reason, "CardInsufficientMemory")
 }
@@ -225,7 +225,7 @@ func TestFitCgroupTimeSlicingRequiresEqualMemory(t *testing.T) {
 	request := device.ContainerDeviceRequest{Nums: 2, Type: NvidiaGPUDevice, MemPercentagereq: 50}
 
 	t.Run("retries a compatible memory group", func(t *testing.T) {
-		ok, result, reason := (&NvidiaGPUDevices{}).Fit(gpus("GPU-a", "GPU-b", "GPU-c"), request, &corev1.Pod{}, &device.NodeInfo{}, nil)
+		ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, nil), gpus("GPU-a", "GPU-b", "GPU-c"), request)
 		require.True(t, ok, reason)
 		require.Len(t, result[NvidiaGPUDevice], 2)
 		for _, selected := range result[NvidiaGPUDevice] {
@@ -234,7 +234,7 @@ func TestFitCgroupTimeSlicingRequiresEqualMemory(t *testing.T) {
 	})
 
 	t.Run("rejects unequal limits", func(t *testing.T) {
-		ok, _, reason := (&NvidiaGPUDevices{}).Fit(gpus("GPU-a", "GPU-c"), request, &corev1.Pod{}, &device.NodeInfo{}, nil)
+		ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(&corev1.Pod{}, &device.NodeInfo{}, nil), gpus("GPU-a", "GPU-c"), request)
 		assert.False(t, ok)
 		assert.Contains(t, reason, "CardCgroupMemoryMismatch")
 	})
@@ -248,7 +248,7 @@ func TestFitCgroupTimeSlicingRequiresEqualMemory(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 			util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String(),
 		}}}
-		ok, result, reason := (&NvidiaGPUDevices{}).Fit(gpus("GPU-a", "GPU-b", "GPU-c"), request, pod, node, nil)
+		ok, result, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, node, nil), gpus("GPU-a", "GPU-b", "GPU-c"), request)
 		require.True(t, ok, reason)
 		var ids []string
 		for _, selected := range result[NvidiaGPUDevice] {
@@ -265,7 +265,7 @@ func TestFitCgroupTimeSlicingRequiresEqualMemory(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 			util.GPUSchedulerPolicyAnnotationKey: util.GPUSchedulerPolicyTopology.String(),
 		}}}
-		ok, _, reason := (&NvidiaGPUDevices{}).Fit(gpus("GPU-a", "GPU-c"), request, pod, node, nil)
+		ok, _, reason := (&NvidiaGPUDevices{}).Fit(device.NewSchedulingContext(pod, node, nil), gpus("GPU-a", "GPU-c"), request)
 		assert.False(t, ok)
 		assert.Contains(t, reason, "CardCgroupMemoryMismatch")
 		assert.NotContains(t, reason, "ResourceQuotaNotFit")
@@ -289,7 +289,7 @@ func TestFitCgroupMPSV3ChargesCores(t *testing.T) {
 		},
 	}}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 1000, Coresreq: 30}
-	ok, allocated, _ := dev.Fit(inUse, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, allocated, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), inUse, req)
 	require.True(t, ok)
 	got := allocated[NvidiaGPUDevice]
 	require.Len(t, got, 1)
@@ -298,7 +298,7 @@ func TestFitCgroupMPSV3ChargesCores(t *testing.T) {
 
 	overCores := req
 	overCores.Coresreq = 150
-	ok, _, reason := dev.Fit(inUse, overCores, pod, &device.NodeInfo{}, &device.PodDevices{})
+	ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), inUse, overCores)
 	assert.False(t, ok)
 	assert.Contains(t, reason, "CardInsufficientCore")
 }

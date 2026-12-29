@@ -75,7 +75,7 @@ func TestENPUConfiguredPolicyAdmissionAndFit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dev := initENPUPolicyTestDevice(t, tc.configured)
 			pod := enpuTestPod(VNPUModeENPU, tc.override)
-			fit, allocation, reason := dev.Fit([]*device.DeviceUsage{enpuTestUsage("free", nil)}, enpuTestRequest(VNPUModeENPU), pod, enpuTestNode(false, true), nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(pod, enpuTestNode(false, true), nil), []*device.DeviceUsage{enpuTestUsage("free", nil)}, enpuTestRequest(VNPUModeENPU))
 			if tc.invalid {
 				if fit || len(allocation[Ascend910CType]) != 0 || reason != common.GenReason(map[string]int{common.ModeNotFit: 1}, 1) {
 					t.Fatalf("invalid policy Fit = %v, allocation = %+v, reason = %q", fit, allocation, reason)
@@ -130,7 +130,7 @@ func TestENPUInvalidConfiguredPolicyLeavesLegacyModesUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GenerateResourceRequests: %v", err)
 			}
-			fit, allocation, reason := dev.Fit([]*device.DeviceUsage{enpuTestUsage("free", nil)}, request, pod, enpuTestNode(tc.core, false), nil)
+			fit, allocation, reason := dev.Fit(device.NewSchedulingContext(pod, enpuTestNode(tc.core, false), nil), []*device.DeviceUsage{enpuTestUsage("free", nil)}, request)
 			if !fit || len(allocation[Ascend910CType]) != 1 || allocation[Ascend910CType][0].Usedmem != tc.wantFitMemory {
 				t.Fatalf("legacy Fit = %v, allocation = %+v, reason = %q", fit, allocation, reason)
 			}

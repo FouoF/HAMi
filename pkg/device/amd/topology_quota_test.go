@@ -215,7 +215,7 @@ func TestFitTopologyQuotaFeasibleCombination(t *testing.T) {
 				nums = 2
 			}
 			request := device.ContainerDeviceRequest{Nums: nums, Type: AMDDevice, MemPercentagereq: 50, Coresreq: 25}
-			ok, got, reason := dev.Fit(gpus, request, pod, &device.NodeInfo{}, &allocated)
+			ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), gpus, request)
 			assert.DeepEqual(t, allocated, before)
 			if tt.want == nil {
 				assert.Equal(t, false, ok)
@@ -229,7 +229,7 @@ func TestFitTopologyQuotaFeasibleCombination(t *testing.T) {
 			}
 			assert.DeepEqual(t, ids, tt.want)
 			last := len(got[AMDDevice]) - 1
-			assert.Assert(t, fitQuota(pod, &allocated, got[AMDDevice][:last], got[AMDDevice][last]))
+			assert.Assert(t, fitQuota(device.NewSchedulingContext(pod, nil, &allocated), got[AMDDevice][:last], got[AMDDevice][last]))
 		})
 	}
 }
@@ -336,7 +336,7 @@ func TestFitTopologyQuotaMatchesExhaustiveSearch(t *testing.T) {
 					bestScore = max(bestScore, scoreOf(chosen))
 				}
 			}
-			ok, got, reason := dev.Fit(gpus, device.ContainerDeviceRequest{Nums: int64(nums), Type: AMDDevice, MemPercentagereq: 50, Coresreq: 25}, pod, &device.NodeInfo{}, &allocated)
+			ok, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), gpus, device.ContainerDeviceRequest{Nums: int64(nums), Type: AMDDevice, MemPercentagereq: 50, Coresreq: 25})
 			assert.Equal(t, ok, bestScore >= 0, reason)
 			if ok {
 				assert.Equal(t, len(got[AMDDevice]), nums)

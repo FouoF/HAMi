@@ -1721,7 +1721,7 @@ func TestDevices_Fit(t *testing.T) {
 					Annotations: test.annos,
 				},
 			}
-			fit, result, reason := dev.Fit(test.devices, test.request, pod, &device.NodeInfo{}, allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, allocated), test.devices, test.request)
 			if fit != test.wantFit {
 				t.Errorf("Fit: got %v, want %v", fit, test.wantFit)
 			}
@@ -1807,7 +1807,7 @@ func TestDevices_Fit_ResourceQuotaWholeCardRequest(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns}}
 
-	fit, _, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	if fit {
 		t.Errorf("expected whole-card request exceeding the namespace's ResourceQuota to be denied, but Fit admitted it (reason=%q)", reason)
 	}
@@ -1838,7 +1838,7 @@ func TestDevices_Fit_MultiMLUAllocatesWholeCards(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
 
-	fit, result, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	if !fit {
 		t.Fatalf("expected the request to fit, got reason %q", reason)
 	}
@@ -1884,7 +1884,7 @@ func TestDevices_Fit_MultiMLUQuotaCountsWholeCards(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns}}
 
-	fit, result, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	if fit {
 		t.Errorf("expected whole MLUs exceeding the namespace's ResourceQuota to be denied, but Fit admitted it (reason=%q)", reason)
 	}
@@ -2086,7 +2086,7 @@ func TestFit_CoresValidation(t *testing.T) {
 				Memreq:   1000,
 				Coresreq: tt.coresreq,
 			}
-			ok, _, _ := dev.Fit(devices, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			ok, _, _ := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 			assert.Equal(t, tt.wantOk, ok)
 		})
 	}
@@ -2098,7 +2098,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1000,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.False(t, ok)
 		assert.Equal(t, "core limit out of range", reason)
 	})
@@ -2113,7 +2113,7 @@ func TestFit_CoresValidation(t *testing.T) {
 		mismatchDevs := []*device.DeviceUsage{
 			{ID: "other-0", Type: "OtherType", Health: true},
 		}
-		ok, _, reason := dev.Fit(mismatchDevs, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), mismatchDevs, req)
 		assert.False(t, ok)
 		assert.Equal(t, "core limit out of range", reason)
 	})

@@ -37,6 +37,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 )
 
@@ -222,11 +223,11 @@ func Test_syncReservations_ReleasesWhenTheOwnerIsDeletedBeforeTheInformer(t *tes
 func Test_deletedOwners_ForgetsAfterTheLongestTTL(t *testing.T) {
 	var d deletedOwners
 	start := time.Now()
-	d.add("old", start)
-	d.prune(start.Add(maxReservationTTL))
-	assert.Assert(t, d.has("old"), "kept for the longest TTL")
-	d.prune(start.Add(maxReservationTTL + time.Second))
-	assert.Assert(t, !d.has("old"))
+	d.Add("old", start)
+	d.Prune(start.Add(maxReservationTTL))
+	assert.Assert(t, d.Has("old"), "kept for the longest TTL")
+	d.Prune(start.Add(maxReservationTTL + time.Second))
+	assert.Assert(t, !d.Has("old"))
 }
 
 // Released is final, so nothing is judged before the devices are known.
@@ -391,14 +392,14 @@ func Test_gpuReservation_owns(t *testing.T) {
 		change(p)
 		return p
 	}
-	assert.Assert(t, r.owns(pod(func(*corev1.Pod) {})))
-	assert.Assert(t, !r.owns(pod(func(p *corev1.Pod) { p.Labels["app"] = "b" })))
-	assert.Assert(t, !r.owns(pod(func(p *corev1.Pod) { p.Namespace = "other" })))
-	assert.Assert(t, !r.owns(pod(func(p *corev1.Pod) {
+	assert.Assert(t, r.Owns(pod(func(*corev1.Pod) {})))
+	assert.Assert(t, !r.Owns(pod(func(p *corev1.Pod) { p.Labels["app"] = "b" })))
+	assert.Assert(t, !r.Owns(pod(func(p *corev1.Pod) { p.Namespace = "other" })))
+	assert.Assert(t, !r.Owns(pod(func(p *corev1.Pod) {
 		p.CreationTimestamp = metav1.NewTime(r.CreationTimestamp.Add(-time.Minute))
 	})), "a replica that was there before is not the pod to come")
 	r.Spec.PodSelector = &metav1.LabelSelector{}
-	assert.Assert(t, !r.owns(pod(func(*corev1.Pod) {})), "an empty selector is no owner")
+	assert.Assert(t, !r.Owns(pod(func(*corev1.Pod) {})), "an empty selector is no owner")
 }
 
 // A preemption cannot evict its way into what is reserved for another pod.
@@ -456,7 +457,7 @@ func TestTopologyGangSearchNodesIncludesReservations(t *testing.T) {
 	withReservations(t, s, r)
 
 	anchor := s.GetNodes([]string{"gang-a"})["gang-a"]
-	out := s.topologyGangSearchNodes(&topologyPlan{view: s.topologySnapshot()}, task, map[string]*NodeUsage{"gang-a": buildNodeUsage(anchor, task)}, 1)
+	out := s.topologyGangSearchNodes(&topologyPlan{view: s.topologySnapshot()}, task, map[string]*NodeUsage{"gang-a": allocator.BuildNodeUsage(anchor, task)}, 1)
 
 	assert.Equal(t, out["gang-b"].Devices.DeviceLists[0].Device.Usedmem, int64(6000))
 }
@@ -466,10 +467,10 @@ func Test_gpuReservation_podSelectorRequiresReservedDevice(t *testing.T) {
 	r.Spec.PodSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}}
 	match := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default", UID: "p", Labels: map[string]string{"app": "x"}, CreationTimestamp: r.CreationTimestamp}}
 
-	assert.Assert(t, !r.consumed([]*device.PodInfo{{Pod: match, NodeID: "other-node", Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: reservedGPU}}}}}}))
-	assert.Assert(t, !r.consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX, Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: "other-gpu"}}}}}}))
-	assert.Assert(t, !r.consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX}}))
-	assert.Assert(t, r.consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX, Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: reservedGPU}}}}}}))
+	assert.Assert(t, !r.Consumed([]*device.PodInfo{{Pod: match, NodeID: "other-node", Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: reservedGPU}}}}}}))
+	assert.Assert(t, !r.Consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX, Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: "other-gpu"}}}}}}))
+	assert.Assert(t, !r.Consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX}}))
+	assert.Assert(t, r.Consumed([]*device.PodInfo{{Pod: match, NodeID: moveNodeX, Devices: device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: reservedGPU}}}}}}))
 }
 
 // A podSelector that is empty or cannot be parsed selects no pod, so the reservation would

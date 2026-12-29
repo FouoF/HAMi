@@ -50,7 +50,7 @@ func TestAscend910C_FitSplitModeOddRequestSchedulable(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default", Annotations: map[string]string{VNPUModeAnnotation: VNPUModeHamiCore}}}
 	request := device.ContainerDeviceRequest{Nums: 3, Type: Ascend910CType, Memreq: 16384, Coresreq: 20}
 
-	fit, tmpDevs, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, len(tmpDevs[Ascend910CType]), 3)
 }

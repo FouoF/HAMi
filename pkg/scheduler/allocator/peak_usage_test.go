@@ -14,15 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package scheduler
+package allocator
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/awsneuron"
+	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/tecorigin"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 )
@@ -99,5 +102,66 @@ func TestPeakUsageMergesCoreMasks(t *testing.T) {
 			applyPeakUsage(node, peakTestNode(tt.vendor, 1, tt.appCores), peak)
 			require.Equal(t, tt.want, node.Devices.DeviceLists[0].Device.Usedcores)
 		})
+	}
+}
+func TestApplyPeakUsagePreservesMigAllocations(t *testing.T) {
+	placement := device.MigAllocation{
+		Profile:   "1g.5gb",
+		Placement: device.MigPlacement{Start: 6, Size: 1},
+	}
+	node := &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
+		Device: &device.DeviceUsage{ID: "GPU-a", Count: 7, Totalmem: 40960, Totalcore: 100, Mode: nvidia.MigMode},
+	}}}}
+	app := &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
+		Device: &device.DeviceUsage{
+			ID: "GPU-a", Count: 7, Used: 1, Usedmem: 5120, Usedcores: 14,
+			Totalmem: 40960, Totalcore: 100, Mode: nvidia.MigMode,
+			MigAllocationsInUse: []device.MigAllocation{placement},
+		},
+	}}}}
+
+	peak := snapshotPeakUsage(node.Devices)
+	updatePeakUsage(peak, app)
+	applyPeakUsage(node, app, peak)
+
+	got := node.Devices.DeviceLists[0].Device
+	if got.Used != 1 || got.Usedmem != 5120 || got.Usedcores != 14 {
+		t.Fatalf("usage after applyPeakUsage = used=%d mem=%d cores=%d", got.Used, got.Usedmem, got.Usedcores)
+	}
+	if len(got.MigAllocationsInUse) != 1 || got.MigAllocationsInUse[0] != placement {
+		t.Fatalf("MigAllocationsInUse after applyPeakUsage = %+v, want %+v", got.MigAllocationsInUse, placement)
+	}
+}
+
+func TestApplyPeakUsageKeepsMigSlicesOfInitAndApp(t *testing.T) {
+	initSlice := device.MigAllocation{Profile: "2g.10gb", Placement: device.MigPlacement{Start: 0, Size: 2}}
+	appSlice := device.MigAllocation{Profile: "1g.5gb", Placement: device.MigPlacement{Start: 2, Size: 1}}
+	usageWith := func(allocations ...device.MigAllocation) *NodeUsage {
+		return &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
+			Device: &device.DeviceUsage{ID: "GPU-a", Count: 7, Used: int64(len(allocations)), Mode: nvidia.MigMode, MigAllocationsInUse: allocations},
+		}}}}
+	}
+
+	node := usageWith()
+	peak := snapshotPeakUsage(node.Devices)
+	updatePeakUsage(peak, usageWith(initSlice))
+	applyPeakUsage(node, usageWith(appSlice), peak)
+
+	got := node.Devices.DeviceLists[0].Device
+	if got.Used != 1 {
+		t.Fatalf("used after applyPeakUsage = %d, want 1", got.Used)
+	}
+	if want := []device.MigAllocation{appSlice, initSlice}; !slices.Equal(got.MigAllocationsInUse, want) {
+		t.Fatalf("MigAllocationsInUse after applyPeakUsage = %+v, want %+v", got.MigAllocationsInUse, want)
+	}
+}
+
+func TestPeakUsageKeepsVendorLocalIDsSeparate(t *testing.T) {
+	usage := BuildNodeUsage(&device.NodeInfo{Devices: map[string][]device.DeviceInfo{
+		"a": {{ID: "same"}}, "b": {{ID: "same"}},
+	}}, &corev1.Pod{})
+	peak := snapshotPeakUsage(usage.Devices)
+	if len(peak) != 2 {
+		t.Fatalf("peak usage tracks %d devices, want both vendor-local IDs", len(peak))
 	}
 }

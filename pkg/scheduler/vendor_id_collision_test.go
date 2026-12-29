@@ -26,7 +26,9 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/biren"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/device/vastai"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/refit"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
 
@@ -117,7 +119,7 @@ func TestVendorLocalIDCollisionDoesNotRejectVastaiPod(t *testing.T) {
 			vastaiUsage = append(vastaiUsage, entry.Device)
 		}
 	}
-	fit, _, reason := vastaiBackend.Fit(vastaiUsage, device.ContainerDeviceRequest{Nums: 1, Type: vastai.VastaiDevice}, &corev1.Pod{}, nil, nil)
+	fit, _, reason := vastaiBackend.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), vastaiUsage, device.ContainerDeviceRequest{Nums: 1, Type: vastai.VastaiDevice})
 	if !fit {
 		t.Fatalf("idle Vastai card rejected after unrelated Biren allocation: %s", reason)
 	}
@@ -132,14 +134,14 @@ func TestVendorLocalIDCollisionDoesNotOverbookBirenPod(t *testing.T) {
 	}
 	nodeInfo := registeredCollidingVendorNode(t)
 	pod := &corev1.Pod{}
-	usage := buildNodeUsage(nodeInfo, pod)
+	usage := allocator.BuildNodeUsage(nodeInfo, pod)
 	usage.Devices.Policy = util.GPUSchedulerPolicyBinpack.String()
 	request := device.ContainerDeviceRequests{biren.BirenDevice: {Nums: 1, Type: biren.BirenDevice}}
 	allocations := device.PodDevices{}
-	if fit, reason := fitInDevices(usage, request, pod, nodeInfo, &allocations, util.DefaultDeviceScoringWeights()); !fit {
+	if fit, reason := allocator.FitInDevices(usage, request, pod, nodeInfo, &allocations, util.DefaultDeviceScoringWeights()); !fit {
 		t.Fatalf("first Biren allocation did not fit: %s", reason)
 	}
-	if fit, _ := fitInDevices(usage, request, pod, nodeInfo, &allocations, util.DefaultDeviceScoringWeights()); fit {
+	if fit, _ := allocator.FitInDevices(usage, request, pod, nodeInfo, &allocations, util.DefaultDeviceScoringWeights()); fit {
 		t.Fatal("a second container was assigned the same count-one Biren card")
 	}
 }
@@ -152,10 +154,10 @@ func TestFitInDevicesChargesMatchingVendorWithSameLocalID(t *testing.T) {
 		"mockB": &accountingCollisionDevice{&fitMockDevice{typeName: "mockB", uuid: "shared-local-id"}},
 	}
 	nodeInfo := collisionNode()
-	usage := buildNodeUsage(nodeInfo, &corev1.Pod{})
+	usage := allocator.BuildNodeUsage(nodeInfo, &corev1.Pod{})
 	usage.Devices.Policy = util.GPUSchedulerPolicyBinpack.String()
 	allocations := device.PodDevices{}
-	fit, reason := fitInDevices(usage, device.ContainerDeviceRequests{"mockA": {Nums: 1, Type: "mockA", Memreq: 1024}}, &corev1.Pod{}, nodeInfo, &allocations, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(usage, device.ContainerDeviceRequests{"mockA": {Nums: 1, Type: "mockA", Memreq: 1024}}, &corev1.Pod{}, nodeInfo, &allocations, util.DefaultDeviceScoringWeights())
 	if !fit {
 		t.Fatalf("expected fit: %s", reason)
 	}
@@ -167,14 +169,6 @@ func TestFitInDevicesChargesMatchingVendorWithSameLocalID(t *testing.T) {
 		if entry.Device.Used != want {
 			t.Errorf("%s used slots = %d, want %d", entry.Device.DeviceVendor, entry.Device.Used, want)
 		}
-	}
-}
-
-func TestPeakUsageKeepsVendorLocalIDsSeparate(t *testing.T) {
-	usage := buildNodeUsage(collisionNode(), &corev1.Pod{})
-	peak := snapshotPeakUsage(usage.Devices)
-	if len(peak) != 2 {
-		t.Fatalf("peak usage tracks %d devices, want both vendor-local IDs", len(peak))
 	}
 }
 
@@ -193,7 +187,7 @@ func TestReleaseContainerUsageKeepsVendorLocalIDsSeparate(t *testing.T) {
 			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "first"}}}}
 			cached := device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: "GPU-shared", Type: nvidia.NvidiaGPUDevice, Usedmem: 2000, Usedcores: 20}}}}
 			raw := device.PodDevices{nvidia.NvidiaGPUDevice: {{{UUID: "GPU-shared", Type: nvidia.NvidiaGPUDevice, Usedmem: 2000, Usedcores: 20}}}}
-			preparePhaseAwareRefitUsage(node, pod, cached, raw, nvidia.NvidiaGPUDevice, 0, 2000, 20, nil)
+			refit.PreparePhaseAwareRefitUsage(node, pod, cached, raw, nvidia.NvidiaGPUDevice, 0, 2000, 20, nil)
 			if other.Used != 2 || other.Usedmem != 3000 || other.Usedcores != 30 {
 				t.Errorf("unrelated vendor usage changed: slots=%d memory=%d cores=%d", other.Used, other.Usedmem, other.Usedcores)
 			}
@@ -216,7 +210,7 @@ func TestNumaRefitPreloadReleasesOnlyNvidiaReservations(t *testing.T) {
 		{{UUID: "GPU-shared", Type: nvidia.NvidiaGPUDevice, Usedmem: 1000, Usedcores: 10}},
 		{{UUID: "GPU-new", Type: nvidia.NvidiaGPUDevice, Usedmem: 1000, Usedcores: 10}},
 	}}
-	preparePhaseAwareRefitUsage(node, pod, raw, raw, nvidia.NvidiaGPUDevice, 0, 1000, 10, map[string]struct{}{"GPU-new": {}})
+	refit.PreparePhaseAwareRefitUsage(node, pod, raw, raw, nvidia.NvidiaGPUDevice, 0, 1000, 10, map[string]struct{}{"GPU-new": {}})
 	if other.Used != 2 || other.Usedmem != 3000 || other.Usedcores != 30 {
 		t.Errorf("unrelated vendor usage changed: slots=%d memory=%d cores=%d", other.Used, other.Usedmem, other.Usedcores)
 	}

@@ -119,7 +119,7 @@ type noFitDevices struct {
 	t *testing.T
 }
 
-func (d noFitDevices) Fit([]*device.DeviceUsage, device.ContainerDeviceRequest, *corev1.Pod, *device.NodeInfo, *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (d noFitDevices) Fit(*device.SchedulingContext, []*device.DeviceUsage, device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
 	d.t.Error("the capacity count must not call a RemoteGPU Fit, which can refresh the fleet")
 	return false, nil, ""
 }

@@ -49,7 +49,7 @@ func Test_Fit_EmptyRegisteredTypeStaysDecodable(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, tmpDevs[AMDDevice][0].Type, AMDDevice)
 
@@ -80,7 +80,7 @@ func Test_Fit_RegisteredProductTypePreserved(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}
 
-	fit, tmpDevs, reason := dev.Fit(devices, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, tmpDevs, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), devices, request)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, tmpDevs[AMDDevice][0].Type, "AMD Instinct MI300X")
 }

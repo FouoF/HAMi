@@ -1019,6 +1019,10 @@ func (p *pool) book(pod, host string, devs device.ContainerDevices) {
 func (p *pool) bookShares(pod, host string, shares map[string]share) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.bookSharesLocked(pod, host, shares)
+}
+
+func (p *pool) bookSharesLocked(pod, host string, shares map[string]share) {
 	p.dropBookingLocked(pod)
 	now := time.Now()
 	for id, g := range shares {
@@ -1309,6 +1313,14 @@ func (p *pool) assignEndpoint(server, pod string) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.heldEndpoints, pod)
+	ep, ok := p.freeEndpointLocked(server, 0)
+	if ok {
+		p.heldEndpoints[pod] = heldEndpoint{endpoint: ep, at: time.Now()}
+	}
+	return ep, ok
+}
+
+func (p *pool) freeEndpointLocked(server string, skip int) (string, bool) {
 	base, ok := p.endpoints[server]
 	if !ok {
 		return "", false
@@ -1328,7 +1340,10 @@ func (p *pool) assignEndpoint(server, pod string) (string, bool) {
 	for port++; port <= 65535; port++ {
 		ep := net.JoinHostPort(host, strconv.Itoa(port))
 		if !p.taken[ep] && !held[ep] {
-			p.heldEndpoints[pod] = heldEndpoint{endpoint: ep, at: time.Now()}
+			if skip > 0 {
+				skip--
+				continue
+			}
 			return ep, true
 		}
 	}

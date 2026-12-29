@@ -18,6 +18,7 @@ package device
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,6 +151,11 @@ func (q *QuotaManager) containerSlotFor(pod *corev1.Pod) (int, bool) {
 // It is the usage FitPodQuota checks, for backends that check only part of it.
 // Neither allocated nor tentative is modified.
 func PodQuotaUsage(pod *corev1.Pod, allocated *PodDevices, devType string, tentative ContainerDevices, candidates ...ContainerDevice) (mem, core int64) {
+	return NewSchedulingContext(pod, nil, allocated).PodQuotaUsage(devType, tentative, candidates...)
+}
+
+func (c *SchedulingContext) PodQuotaUsage(devType string, tentative ContainerDevices, candidates ...ContainerDevice) (mem, core int64) {
+	pod, allocated := c.Pod, c.Allocated
 	hypo := PodDevices{}
 	if allocated != nil {
 		for t, podSingle := range *allocated {
@@ -158,7 +164,8 @@ func PodQuotaUsage(pod *corev1.Pod, allocated *PodDevices, devType string, tenta
 	}
 	cur := append(ContainerDevices{}, tentative...)
 	cur = append(cur, candidates...)
-	if slot, ok := GetLocalCache().containerSlotFor(pod); ok {
+	if c.RefitSlot != nil {
+		slot := *c.RefitSlot
 		single := hypo[devType]
 		if slot >= len(single) {
 			padded := make(PodSingleDevice, slot+1)
@@ -202,6 +209,20 @@ func (q *QuotaManager) FitQuotaForPod(pod *corev1.Pod, memreq int64, coresreq in
 }
 
 func (q *QuotaManager) fitQuotaForPod(pod *corev1.Pod, memreq, coresreq int64, deviceName string, blocked *QuotaExceeded) bool {
+	return q.checkQuota(pod, memreq, coresreq, deviceName, blocked, q.hypotheticalFor(pod))
+}
+
+// TrialUsage returns a private, explicit quota view for one scheduling trial.
+// The framework does not register pod pointers in the extender's lookup table.
+func (q *QuotaManager) TrialUsage() *HypotheticalUsage {
+	return &HypotheticalUsage{quota: q, nsUsed: make(map[string]map[string]int64), usages: make(map[string]map[string]*podUsage)}
+}
+
+func (h *HypotheticalUsage) FitQuotaForPod(pod *corev1.Pod, mem, cores int64, vendor string) bool {
+	return h.quota.checkQuota(pod, mem, cores, vendor, nil, h)
+}
+
+func (q *QuotaManager) checkQuota(pod *corev1.Pod, memreq, coresreq int64, deviceName string, blocked *QuotaExceeded, hypo *HypotheticalUsage) bool {
 	devs, ok := GetDevices()[deviceName]
 	if !ok {
 		return true
@@ -209,8 +230,8 @@ func (q *QuotaManager) fitQuotaForPod(pod *corev1.Pod, memreq, coresreq int64, d
 	resourceNames := devs.GetResourceNames()
 	q.mutex.RLock()
 	defer q.mutex.RUnlock()
-	return q.fitQuotaLocked(pod, resourceNames.ResourceMemoryName, resourceNames.ResourceCoreName, memreq, coresreq, blocked) &&
-		q.fitScopedLocked(pod, resourceNames.ResourceMemoryName, resourceNames.ResourceCoreName, memreq, coresreq, blocked)
+	return q.fitQuotaLocked(pod, resourceNames.ResourceMemoryName, resourceNames.ResourceCoreName, memreq, coresreq, blocked, hypo) &&
+		q.fitScopedLocked(pod, resourceNames.ResourceMemoryName, resourceNames.ResourceCoreName, memreq, coresreq, blocked, hypo)
 }
 
 // The effective namespace limit is the minimum across unscoped objects.
@@ -225,7 +246,7 @@ func (q *QuotaManager) describeLimitLocked(namespace, resource string, quota *Qu
 }
 
 // fitQuotaLocked requires q.mutex to be held for reading.
-func (q *QuotaManager) fitQuotaLocked(pod *corev1.Pod, memResourceName, coreResourceName string, memreq, coresreq int64, blocked *QuotaExceeded) bool {
+func (q *QuotaManager) fitQuotaLocked(pod *corev1.Pod, memResourceName, coreResourceName string, memreq, coresreq int64, blocked *QuotaExceeded, hypo *HypotheticalUsage) bool {
 	dq := q.Quotas[pod.Namespace]
 	if dq == nil {
 		return true
@@ -235,7 +256,7 @@ func (q *QuotaManager) fitQuotaLocked(pod *corev1.Pod, memResourceName, coreReso
 	// simulated usage is added below. Memory is always checked, because a request
 	// of 0 can stand for a whole card whose size is not known yet.
 	wantsCores := coresreq > 0
-	hypo := q.hypotheticalFor(pod)
+
 	memreq += hypo.used(pod.Namespace, memResourceName)
 	coresreq += hypo.used(pod.Namespace, coreResourceName)
 	memQuota, ok := (*dq)[memResourceName]
@@ -263,12 +284,8 @@ func (q *QuotaManager) fitQuotaLocked(pod *corev1.Pod, memResourceName, coreReso
 // OpenHypothetical starts a simulation for pods. The Pods are matched by
 // pointer, so callers pass private copies and score those same copies.
 func (q *QuotaManager) OpenHypothetical(pods ...*corev1.Pod) *HypotheticalUsage {
-	h := &HypotheticalUsage{
-		quota:  q,
-		pods:   pods,
-		nsUsed: make(map[string]map[string]int64),
-		usages: make(map[string]map[string]*podUsage),
-	}
+	h := q.TrialUsage()
+	h.pods = pods
 	q.hypoN.Add(1)
 	for _, pod := range pods {
 		q.hypothetical.Store(pod, h)
@@ -764,4 +781,32 @@ func (q *QuotaManager) GetResourceQuota() map[string]*DeviceQuota {
 		quotasCopy[ns] = curDQ
 	}
 	return quotasCopy
+}
+
+// TryAddUsage rechecks the final device charges and commits them under the
+// same lock. Rebuilding already bound usage must use AddUsage instead.
+func (q *QuotaManager) TryAddUsage(pod *corev1.Pod, devices PodDevices) bool {
+	usage := countPodDevices(devices)
+	if len(usage) == 0 {
+		return true
+	}
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	for vendor, rows := range devices {
+		if !slices.ContainsFunc(rows, func(row ContainerDevices) bool { return len(row) > 0 }) {
+			continue
+		}
+		backend, ok := GetDevices()[vendor]
+		if !ok {
+			return false
+		}
+		names := backend.GetResourceNames()
+		mem, core := names.ResourceMemoryName, names.ResourceCoreName
+		if !q.fitQuotaLocked(pod, mem, core, usage[mem], usage[core], nil, nil) || !q.fitScopedLocked(pod, mem, core, usage[mem], usage[core], nil, nil) {
+			return false
+		}
+	}
+	q.addUsageLocked(pod.Namespace, usage)
+	q.trackPodUsageLocked(pod, nil, usage)
+	return true
 }

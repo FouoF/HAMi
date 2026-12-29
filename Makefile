@@ -55,8 +55,13 @@ dockerwithlib:
 
 tidy:
 	$(GO) mod tidy
+	$(GO) -C cmd/scheduler-framework mod tidy
 
-build: $(CMDS) $(DEVICES)
+build: $(CMDS) $(DEVICES) scheduler-framework
+
+.PHONY: scheduler-framework
+scheduler-framework:
+	$(GO) -C cmd/scheduler-framework build -ldflags '$(GO_BUILD_LDFLAGS) -X k8s.io/component-base/version.gitVersion=$(shell $(GO) -C cmd/scheduler-framework list -m -f "{{.Version}}" k8s.io/kubernetes)' -o $(abspath $(OUTPUT_DIR))/scheduler-framework .
 
 $(CMDS):
 	$(GO) build -ldflags '$(GO_BUILD_LDFLAGS)' -o ${OUTPUT_DIR}/$@ ./cmd/$@

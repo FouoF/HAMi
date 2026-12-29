@@ -797,7 +797,7 @@ func (s stubDevices) AddResourceUsage(pod *corev1.Pod, n *device.DeviceUsage, ct
 	return nil
 }
 
-func (s stubDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (s stubDevices) Fit(_ *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
 	return false, nil, ""
 }
 
@@ -1328,7 +1328,7 @@ func TestFit_RefusalsAcrossBackends(t *testing.T) {
 				pod.Annotations = map[string]string{util.GPUSchedulerPolicyAnnotationKey: policy}
 			}
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}
-			ok, _, reason := dev.Fit([]*device.DeviceUsage{d}, req, pod, &device.NodeInfo{ID: "node", Node: node}, &device.PodDevices{})
+			ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{ID: "node", Node: node}, &device.PodDevices{}), []*device.DeviceUsage{d}, req)
 			return ok, reason
 		}
 		if ok, reason := fit(card(), whole, ""); !ok {

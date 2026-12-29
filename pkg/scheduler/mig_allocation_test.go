@@ -31,6 +31,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -123,58 +124,6 @@ func TestGetNodesUsageRestoresUnconsumedMigReservations(t *testing.T) {
 // TestApplyPeakUsagePreservesMigAllocations covers successive scoreNode calls
 // on a shared NodeUsage (topology gang simulation): Used alone is not enough
 // when MIG placements are fragmented.
-func TestApplyPeakUsagePreservesMigAllocations(t *testing.T) {
-	placement := device.MigAllocation{
-		Profile:   "1g.5gb",
-		Placement: device.MigPlacement{Start: 6, Size: 1},
-	}
-	node := &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
-		Device: &device.DeviceUsage{ID: "GPU-a", Count: 7, Totalmem: 40960, Totalcore: 100, Mode: nvidia.MigMode},
-	}}}}
-	app := &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
-		Device: &device.DeviceUsage{
-			ID: "GPU-a", Count: 7, Used: 1, Usedmem: 5120, Usedcores: 14,
-			Totalmem: 40960, Totalcore: 100, Mode: nvidia.MigMode,
-			MigAllocationsInUse: []device.MigAllocation{placement},
-		},
-	}}}}
-
-	peak := snapshotPeakUsage(node.Devices)
-	updatePeakUsage(peak, app)
-	applyPeakUsage(node, app, peak)
-
-	got := node.Devices.DeviceLists[0].Device
-	if got.Used != 1 || got.Usedmem != 5120 || got.Usedcores != 14 {
-		t.Fatalf("usage after applyPeakUsage = used=%d mem=%d cores=%d", got.Used, got.Usedmem, got.Usedcores)
-	}
-	if len(got.MigAllocationsInUse) != 1 || got.MigAllocationsInUse[0] != placement {
-		t.Fatalf("MigAllocationsInUse after applyPeakUsage = %+v, want %+v", got.MigAllocationsInUse, placement)
-	}
-}
-
-func TestApplyPeakUsageKeepsMigSlicesOfInitAndApp(t *testing.T) {
-	initSlice := device.MigAllocation{Profile: "2g.10gb", Placement: device.MigPlacement{Start: 0, Size: 2}}
-	appSlice := device.MigAllocation{Profile: "1g.5gb", Placement: device.MigPlacement{Start: 2, Size: 1}}
-	usageWith := func(allocations ...device.MigAllocation) *NodeUsage {
-		return &NodeUsage{Devices: policy.DeviceUsageList{DeviceLists: []*policy.DeviceListsScore{{
-			Device: &device.DeviceUsage{ID: "GPU-a", Count: 7, Used: int64(len(allocations)), Mode: nvidia.MigMode, MigAllocationsInUse: allocations},
-		}}}}
-	}
-
-	node := usageWith()
-	peak := snapshotPeakUsage(node.Devices)
-	updatePeakUsage(peak, usageWith(initSlice))
-	applyPeakUsage(node, usageWith(appSlice), peak)
-
-	got := node.Devices.DeviceLists[0].Device
-	if got.Used != 1 {
-		t.Fatalf("used after applyPeakUsage = %d, want 1", got.Used)
-	}
-	if want := []device.MigAllocation{appSlice, initSlice}; !slices.Equal(got.MigAllocationsInUse, want) {
-		t.Fatalf("MigAllocationsInUse after applyPeakUsage = %+v, want %+v", got.MigAllocationsInUse, want)
-	}
-}
-
 func twoNvidiaDeviceRequest(mode string) (*corev1.Pod, device.ContainerDeviceRequest, device.ContainerDeviceRequests) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -259,8 +208,8 @@ func TestIsMIGRequest(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := isMIGRequest(test.request, test.devices, test.pod); got != test.want {
-				t.Fatalf("isMIGRequest() = %v, want %v", got, test.want)
+			if got := allocator.IsMIGRequest(test.request, test.devices, test.pod); got != test.want {
+				t.Fatalf("allocator.IsMIGRequest() = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -274,15 +223,15 @@ func TestFitInDevicesAllowsMultipleMigPlacementsOnSingleGPU(t *testing.T) {
 	})
 
 	devPlugin := device.GetDevices()[nvidia.NvidiaGPUDevice]
-	directFit, directDevices, directReason := devPlugin.Fit(getNodeResources(node, nvidia.NvidiaGPUDevice), request, pod, node.NodeInfo, &device.PodDevices{})
+	directFit, directDevices, directReason := devPlugin.Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), allocator.GetNodeResources(node, nvidia.NvidiaGPUDevice), request)
 	if !directFit || len(directDevices[nvidia.NvidiaGPUDevice]) != 2 {
 		t.Fatalf("NVIDIA MIG Fit() = %v, devices = %+v, reason = %q; want two legal placements", directFit, directDevices, directReason)
 	}
 
 	allocated := make(device.PodDevices)
-	fit, reason := fitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
 	if !fit {
-		t.Fatalf("fitInDevices() = false, reason = %q; NVIDIA MIG Fit() accepted the request", reason)
+		t.Fatalf("allocator.FitInDevices() = false, reason = %q; NVIDIA MIG Fit() accepted the request", reason)
 	}
 	got := allocated[nvidia.NvidiaGPUDevice]
 	if len(got) != 1 || len(got[0]) != 2 || got[0][0].UUID != "GPU-a" || got[0][1].UUID != "GPU-a" {
@@ -300,18 +249,18 @@ func TestFitInDevicesRejectsInsufficientMigPlacementsOnSingleGPU(t *testing.T) {
 	node := singleNvidiaGPUNode(nvidia.MigMode, []device.MigPlacement{{Start: 6, Size: 1}})
 
 	devPlugin := device.GetDevices()[nvidia.NvidiaGPUDevice]
-	directFit, _, directReason := devPlugin.Fit(getNodeResources(node, nvidia.NvidiaGPUDevice), request, pod, node.NodeInfo, &device.PodDevices{})
+	directFit, _, directReason := devPlugin.Fit(device.NewSchedulingContext(pod, node.NodeInfo, &device.PodDevices{}), allocator.GetNodeResources(node, nvidia.NvidiaGPUDevice), request)
 	if directFit || common.ParseReason(directReason)[common.CardMigTopologyInfeasible] != 1 {
 		t.Fatalf("NVIDIA MIG Fit() = %v, reason = %q; want placement infeasibility", directFit, directReason)
 	}
 
 	allocated := make(device.PodDevices)
-	fit, reason := fitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
 	if fit {
-		t.Fatalf("fitInDevices() = true, devices = %+v; want insufficient placement failure", allocated)
+		t.Fatalf("allocator.FitInDevices() = true, devices = %+v; want insufficient placement failure", allocated)
 	}
 	if reason != directReason {
-		t.Fatalf("fitInDevices() reason = %q, want MIG Fit() reason %q", reason, directReason)
+		t.Fatalf("allocator.FitInDevices() reason = %q, want MIG Fit() reason %q", reason, directReason)
 	}
 }
 
@@ -320,9 +269,9 @@ func TestFitInDevicesRetainsPhysicalCountCheckForNonMigGPU(t *testing.T) {
 	node := singleNvidiaGPUNode(nvidia.HamiCoreMode, nil)
 	allocated := make(device.PodDevices)
 
-	fit, reason := fitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
+	fit, reason := allocator.FitInDevices(&node, requests, pod, node.NodeInfo, &allocated, util.DefaultDeviceScoringWeights())
 	if fit || common.ParseReason(reason)[common.NodeInsufficientDevice] != 1 {
-		t.Fatalf("fitInDevices() = %v, reason = %q, devices = %+v; want physical-device-count rejection", fit, reason, allocated)
+		t.Fatalf("allocator.FitInDevices() = %v, reason = %q, devices = %+v; want physical-device-count rejection", fit, reason, allocated)
 	}
 }
 

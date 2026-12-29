@@ -82,7 +82,7 @@ func TestFit_WholeCardRequestRespectsMemoryQuota(t *testing.T) {
 			}})
 			assert.NilError(t, err)
 
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{quotaCard(dev, "npu-0", 0, nil)}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{quotaCard(dev, "npu-0", 0, nil)}, request)
 			if limit == 0 {
 				assert.Assert(t, !fit)
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)
@@ -128,7 +128,7 @@ func TestFit_TopologySelectionRespectsMemoryQuota(t *testing.T) {
 			}
 			request := device.ContainerDeviceRequest{Nums: 2, Type: dev.CommonWord(), MemPercentagereq: 100}
 
-			fit, got, reason := dev.Fit(cards, request, pod, nodeInfo, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, nodeInfo, &device.PodDevices{}), cards, request)
 			assert.Equal(t, fit, tt.wantFit, "reason: %s", reason)
 			if !tt.wantFit {
 				assert.Assert(t, common.ParseReason(reason)[common.ResourceQuotaNotFit] > 0, "reason: %s", reason)
@@ -164,7 +164,7 @@ func TestFit_910CPairQuotaRejectsEveryCandidate(t *testing.T) {
 	}
 	request := device.ContainerDeviceRequest{Nums: 2, Type: dev.CommonWord(), MemPercentagereq: 100}
 
-	fit, _, reason := dev.Fit(cards, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 	assert.Assert(t, !fit)
 	assert.Equal(t, reason, "2/2 "+common.ResourceQuotaNotFit)
 }

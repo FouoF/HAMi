@@ -211,7 +211,10 @@ func (dev *GoogleTPUDevices) CordonedDevices(annotations map[string]string) map[
 // for TPU chips to take all the chips of its node. Ironwood is the exception:
 // there the containers of a pod can divide them, so the rule is checked for the
 // pod and each container gets the chips it asked for.
-func (dev *GoogleTPUDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, nodeInfo *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (dev *GoogleTPUDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	nodeInfo := sched.NodeInfo
+
 	klog.V(4).InfoS("Allocating device for container request", "pod", klog.KObj(pod), "card request", request)
 	tmpDevs := make(map[string]device.ContainerDevices)
 	wanted := request.Nums

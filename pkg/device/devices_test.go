@@ -1281,7 +1281,7 @@ func (m *mockDevices) ScoreNode(_ *corev1.Node, _ PodSingleDevice, _ []*DeviceUs
 func (m *mockDevices) AddResourceUsage(_ *corev1.Pod, _ *DeviceUsage, _ *ContainerDevice) error {
 	return nil
 }
-func (m *mockDevices) Fit(_ []*DeviceUsage, _ ContainerDeviceRequest, _ *corev1.Pod, _ *NodeInfo, _ *PodDevices) (bool, map[string]ContainerDevices, string) {
+func (m *mockDevices) Fit(_ *SchedulingContext, _ []*DeviceUsage, _ ContainerDeviceRequest) (bool, map[string]ContainerDevices, string) {
 	return false, nil, ""
 }
 

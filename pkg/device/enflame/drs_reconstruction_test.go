@@ -63,7 +63,7 @@ func TestDRSSlice_SlotCountSurvivesReconstruction(t *testing.T) {
 	// Memreq 3 selects the 3-slice "3g.20gb" profile.
 	req := device.ContainerDeviceRequest{Nums: 1, Type: EnflameVGCUDevice, Memreq: 3}
 
-	fit, result, reason := enf.Fit([]*device.DeviceUsage{drsCard(40960, 100)}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{drsCard(40960, 100)}, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
 	ctrDevs := result[EnflameVGCUDevice]
@@ -97,13 +97,13 @@ func TestDRSSlice_PartialCapacityRejectsFullProfile(t *testing.T) {
 
 	// 2 of 6 slices are free, so the 3 slice "3g.20gb" profile must not fit.
 	threeSlices := device.ContainerDeviceRequest{Nums: 1, Type: EnflameVGCUDevice, Memreq: 3}
-	fit, _, reason := enf.Fit([]*device.DeviceUsage{card}, threeSlices, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{card}, threeSlices)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, common.CardTimeSlicingExhausted))
 
 	// The 1 slice "1g.6gb" profile still fits in the remaining capacity.
 	oneSlice := device.ContainerDeviceRequest{Nums: 1, Type: EnflameVGCUDevice, Memreq: 1}
-	fit, result, reason := enf.Fit([]*device.DeviceUsage{card}, oneSlice, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{card}, oneSlice)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
 	assert.Equal(t, result[EnflameVGCUDevice][0].Slots, int64(1))
@@ -156,7 +156,7 @@ func TestDRSSlice_ReconstructionRejectsSliceOversubscription(t *testing.T) {
 	liveCard := drsCard(400000, 0)
 	var persisted device.ContainerDevices
 	for range 2 {
-		fit, result, _ := enf.Fit([]*device.DeviceUsage{liveCard}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		fit, result, _ := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{liveCard}, req)
 		assert.Equal(t, fit, true)
 		ctr := result[EnflameVGCUDevice][0]
 		assert.NilError(t, enf.AddResourceUsage(pod, liveCard, &ctr))
@@ -164,7 +164,7 @@ func TestDRSSlice_ReconstructionRejectsSliceOversubscription(t *testing.T) {
 	}
 	assert.Equal(t, liveCard.Used, int64(6))
 
-	fitFull, _, _ := enf.Fit([]*device.DeviceUsage{liveCard}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fitFull, _, _ := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{liveCard}, req)
 	assert.Equal(t, fitFull, false)
 
 	// Restart: rebuild Used from the persisted annotations.
@@ -179,6 +179,6 @@ func TestDRSSlice_ReconstructionRejectsSliceOversubscription(t *testing.T) {
 	}
 	assert.Equal(t, rebuilt.Used, liveCard.Used)
 
-	fitAfterRestart, _, _ := enf.Fit([]*device.DeviceUsage{rebuilt}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+	fitAfterRestart, _, _ := enf.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{rebuilt}, req)
 	assert.Equal(t, fitAfterRestart, false)
 }

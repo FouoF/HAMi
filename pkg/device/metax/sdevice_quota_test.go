@@ -88,7 +88,7 @@ func TestMetaxSDevices_Fit_WholeCardRequestRespectsMemoryQuota(t *testing.T) {
 			}})
 			assert.NilError(t, err)
 
-			fit, got, reason := dev.Fit([]*device.DeviceUsage{sgpuQuotaCard("sgpu-0", 0)}, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{sgpuQuotaCard("sgpu-0", 0)}, request)
 			if limit == 0 {
 				assert.Assert(t, !fit)
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)
@@ -117,7 +117,7 @@ func TestMetaxSDevices_Fit_SelectedDevicesRespectMemoryQuota(t *testing.T) {
 			cards := []*device.DeviceUsage{sgpuQuotaCard("sgpu-0", 0), sgpuQuotaCard("sgpu-1", 1)}
 			request := device.ContainerDeviceRequest{Nums: 2, Type: MetaxSGPUDevice, MemPercentagereq: 100}
 
-			fit, got, reason := dev.Fit(cards, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 			assert.Equal(t, fit, tt.wantFit, "reason: %s", reason)
 			if !tt.wantFit {
 				assert.Assert(t, common.ParseReason(reason)[common.ResourceQuotaNotFit] > 0, "reason: %s", reason)
@@ -150,7 +150,7 @@ func TestSGPUWholeCardWithBinaryMemoryQuota(t *testing.T) {
 				Limits: corev1.ResourceList{"metax-tech.com/sgpu": resource.MustParse("1")},
 			}})
 			assert.NilError(t, err)
-			fit, _, reason := dev.Fit([]*device.DeviceUsage{sgpuQuotaCard("sgpu-0", 0)}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{sgpuQuotaCard("sgpu-0", 0)}, req)
 			assert.Equal(t, fit, limit == "64Gi", "64 GiB card under %s quota: %s", limit, reason)
 			if !fit {
 				assert.Equal(t, reason, "1/1 "+common.ResourceQuotaNotFit)

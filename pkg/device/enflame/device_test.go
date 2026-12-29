@@ -24,13 +24,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
-	"github.com/Project-HAMi/HAMi/pkg/device/common"
-
 	"gotest.tools/v3/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/common"
 )
 
 func TestEnflameDevices_CheckHealth(t *testing.T) {
@@ -249,7 +249,7 @@ func TestFit_SelectProfileByRequest(t *testing.T) {
 		Type:   EnflameVGCUDevice,
 		Memreq: 3,
 	}
-	fit, result, reason := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 1)
@@ -288,7 +288,7 @@ func TestFit_SelectProfileByMemoryCoreRequest(t *testing.T) {
 		Coresreq:         40,    // 40% core requirement
 		MemPercentagereq: enflameRequestModeBySpec,
 	}
-	fit, result, reason := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, true)
 	assert.Equal(t, reason, "")
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 1)
@@ -341,7 +341,7 @@ func TestFit_ProfileNotFound(t *testing.T) {
 		Type:   EnflameVGCUDevice,
 		Memreq: 3,
 	}
-	fit, _, reason := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, "ModeNotFit"))
 }
@@ -415,7 +415,7 @@ func TestFit_RespectsCoreQuota(t *testing.T) {
 			if allocated == nil {
 				allocated = device.PodDevices{}
 			}
-			fit, result, reason := dev.Fit(devices, req, pod, &device.NodeInfo{}, &allocated)
+			fit, result, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &allocated), devices, req)
 			var gotCores int64
 			if len(result[EnflameVGCUDevice]) > 0 {
 				gotCores = result[EnflameVGCUDevice][0].Usedcores
@@ -459,7 +459,7 @@ func TestFit_MutexRejectsUsedDevice(t *testing.T) {
 		Memreq: 3,
 	}
 	annos := map[string]string{"hami.io/gpu-scheduler-policy": "mutex"}
-	fit, _, reason := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annos}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annos}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, reason, "1/1 ExclusiveDeviceAllocateConflict")
 }
@@ -491,7 +491,7 @@ func TestFit_UnhealthyDeviceRejected(t *testing.T) {
 		Type:   EnflameVGCUDevice,
 		Memreq: 3,
 	}
-	fit, _, reason := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Assert(t, strings.Contains(reason, "CardNotHealth"))
 }
@@ -618,23 +618,23 @@ func TestFit_OversizedProfileRejected(t *testing.T) {
 		},
 	}
 	req := device.ContainerDeviceRequest{Nums: 1, Type: EnflameVGCUDevice, Memreq: 3, MemPercentagereq: 101}
-	fit, result, _ := dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 0)
 
 	devices[0].CustomInfo["profiles"] = map[string]string{"4294967299g.20gb": "0"}
-	fit, result, _ = dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 0)
 
 	devices[0].CustomInfo["profiles"] = map[string]string{"2g.4294967299gb": "0"}
-	fit, result, _ = dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 0)
 
 	devices[0].CustomInfo["maxSlice"] = "1"
 	devices[0].CustomInfo["profiles"] = map[string]string{"2147483647g.20gb": "0"}
-	fit, result, _ = dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 0)
 
@@ -642,7 +642,7 @@ func TestFit_OversizedProfileRejected(t *testing.T) {
 	// the card would look large enough.
 	devices[0].CustomInfo["maxSlice"] = ""
 	devices[0].CustomInfo["profiles"] = map[string]string{"1g.9007199254740992gb": "0"}
-	fit, result, _ = dev.Fit(devices, req, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{})
+	fit, result, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}}, &device.NodeInfo{}, &device.PodDevices{}), devices, req)
 	assert.Equal(t, fit, false)
 	assert.Equal(t, len(result[EnflameVGCUDevice]), 0)
 }
@@ -868,7 +868,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1024,
 			Coresreq: 150,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})
@@ -880,7 +880,7 @@ func TestFit_CoresValidation(t *testing.T) {
 			Memreq:   1024,
 			Coresreq: -1,
 		}
-		ok, _, reason := dev.Fit([]*device.DeviceUsage{}, req, pod, &device.NodeInfo{}, &device.PodDevices{})
+		ok, _, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{}, req)
 		assert.Equal(t, ok, false)
 		assert.Equal(t, reason, "core limit out of range")
 	})

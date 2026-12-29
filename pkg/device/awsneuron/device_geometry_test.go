@@ -196,11 +196,7 @@ func TestMixedNodeGeometryAllocationWorkflow(t *testing.T) {
 			request, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 			assert.NilError(t, err)
 			fit, allocations, reason := dev.Fit(
-				[]*device.DeviceUsage{usage},
-				request,
-				pod,
-				&device.NodeInfo{ID: test.target.Name, Node: test.target.DeepCopy()},
-				&device.PodDevices{},
+				device.NewSchedulingContext(pod, &device.NodeInfo{ID: test.target.Name, Node: test.target.DeepCopy()}, &device.PodDevices{}), []*device.DeviceUsage{usage}, request,
 			)
 			assert.Equal(t, fit, true, reason)
 			assert.Equal(t, len(allocations[AWSNeuronDevice]), 1)

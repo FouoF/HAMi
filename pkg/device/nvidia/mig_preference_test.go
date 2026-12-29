@@ -241,7 +241,7 @@ func TestFitHonorsMigProfilePreference(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fit, devs, reason := dev.Fit([]*device.DeviceUsage{newUsage()}, request, tc.pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, devs, reason := dev.Fit(device.NewSchedulingContext(tc.pod, &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{newUsage()}, request)
 			if !fit {
 				t.Fatalf("20GB request should fit an empty A100: %s", reason)
 			}
@@ -323,7 +323,7 @@ func TestFitChecksQuotaAgainstThePlannedMigProfile(t *testing.T) {
 	request := device.ContainerDeviceRequest{Nums: 1, Type: NvidiaGPUDevice, Memreq: 5000}
 
 	// 5000MB fits the 10000MB quota, but the preferred 4g.20gb would charge 20480MB.
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{newUsage()}, request, newPod("4g"), &device.NodeInfo{}, &device.PodDevices{})
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(newPod("4g"), &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{newUsage()}, request)
 	if fit {
 		t.Fatal("a preferred profile larger than the quota must not fit")
 	}
@@ -332,7 +332,7 @@ func TestFitChecksQuotaAgainstThePlannedMigProfile(t *testing.T) {
 	}
 	// Without the preference the 1g.5gb slice charges 5120MB and fits, and the
 	// tentative slice already carries the profile capacity the quota was checked with.
-	fit, devs, reason := dev.Fit([]*device.DeviceUsage{newUsage()}, request, newPod(""), &device.NodeInfo{}, &device.PodDevices{})
+	fit, devs, reason := dev.Fit(device.NewSchedulingContext(newPod(""), &device.NodeInfo{}, &device.PodDevices{}), []*device.DeviceUsage{newUsage()}, request)
 	if !fit {
 		t.Fatalf("1g.5gb should fit the quota: %s", reason)
 	}

@@ -330,15 +330,23 @@ func (dev *RemoteGPUDevices) PatchAnnotations(pod *corev1.Pod, annoinput *map[st
 	if !ok || len(devList) == 0 {
 		return *annoinput
 	}
-	deviceStr := device.EncodePodSingleDevice(devList)
-	(*annoinput)[InRequestAnnos] = deviceStr
-	(*annoinput)[AllocatedAnnos] = deviceStr
-
-	// Book the cards straight away. The pool rebuilds its reservation set from
-	// pod annotations at most once per poolTTL, so without this two pods
-	// scheduled inside the same window both see this card as free.
 	dev.pool.bookShares(podKey(pod), podHostname(pod), allocationShares(pod, devList))
+	server, _ := committedAllocation(&pd, pod)
+	ep, ok := dev.pool.assignEndpoint(server, podKey(pod))
+	encodeAllocation(pod, *annoinput, devList, ep)
+	if !ok {
+		klog.ErrorS(nil, "remotegpu: allocated devices resolve to no free lupine endpoint", "devices", (*annoinput)[AllocatedAnnos])
+		return *annoinput
+	}
+	dev.pool.place(podKey(pod), placement{allocation: (*annoinput)[AllocatedAnnos], endpoint: ep, cards: (*annoinput)[ServerDevicesAnno]})
+	return *annoinput
+}
 
+// encodeAllocation has no pool side effects.
+func encodeAllocation(pod *corev1.Pod, annotations map[string]string, devList device.PodSingleDevice, ep string) {
+	deviceStr := device.EncodePodSingleDevice(devList)
+	annotations[InRequestAnnos] = deviceStr
+	annotations[AllocatedAnnos] = deviceStr
 	index := map[string]int{}
 	for _, ctrDevs := range devList {
 		for _, d := range ctrDevs {
@@ -365,22 +373,14 @@ func (dev *RemoteGPUDevices) PatchAnnotations(pod *corev1.Pod, annoinput *map[st
 		// Each container sees only its own cards. Allocations are indexed
 		// by container, init containers first, the same way they were fitted.
 		if name := containerName(pod, i); name != "" && len(ctrDevs) > 0 {
-			(*annoinput)[VisibleDevicesAnnoPrefix+name] = strings.Join(visible, ",")
+			annotations[VisibleDevicesAnnoPrefix+name] = strings.Join(visible, ",")
 		}
 	}
 
-	// Fit refuses to span two servers, so any card names the node the pod's
-	// server is started on.
-	if len(cards) > 0 {
-		if ep, ok := dev.pool.assignEndpoint(serverOf(cards[0]), podKey(pod)); ok {
-			(*annoinput)[LupineServerAnno] = ep
-			(*annoinput)[ServerDevicesAnno] = strings.Join(physical, ",")
-			dev.pool.place(podKey(pod), placement{allocation: deviceStr, endpoint: ep, cards: (*annoinput)[ServerDevicesAnno]})
-			return *annoinput
-		}
+	if ep != "" {
+		annotations[LupineServerAnno] = ep
+		annotations[ServerDevicesAnno] = strings.Join(physical, ",")
 	}
-	klog.ErrorS(nil, "remotegpu: allocated devices resolve to no free lupine endpoint", "devices", deviceStr)
-	return *annoinput
 }
 
 // containerName names the container at position i of a pod's allocation,
@@ -504,7 +504,10 @@ func (dev *RemoteGPUDevices) AddResourceUsage(_ *corev1.Pod, n *device.DeviceUsa
 // container is pointed at exactly one, which is why a request for more cards
 // than any single server has free goes unfilled even when the fleet holds
 // enough.
-func (dev *RemoteGPUDevices) Fit(devices []*device.DeviceUsage, request device.ContainerDeviceRequest, pod *corev1.Pod, _ *device.NodeInfo, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, string) {
+func (dev *RemoteGPUDevices) Fit(sched *device.SchedulingContext, devices []*device.DeviceUsage, request device.ContainerDeviceRequest) (bool, map[string]device.ContainerDevices, string) {
+	pod := sched.Pod
+	allocated := sched.Allocated
+
 	selector, err := lupineServerSelector(pod)
 	if err != nil {
 		return false, map[string]device.ContainerDevices{}, err.Error()
@@ -552,8 +555,8 @@ func (dev *RemoteGPUDevices) Fit(devices []*device.DeviceUsage, request device.C
 		requirements = podRequests
 	}
 
-	fit, tmpDevs, reason, contended := dev.tryFit(byServer, servers, request, requirements, pod, own, allocated)
-	if !fit && contended {
+	fit, tmpDevs, reason, contended := dev.tryFit(byServer, servers, request, requirements, sched, own)
+	if !fit && contended && sched.Remote == nil {
 		// Only other pods stood in the way, and what they hold comes from a
 		// snapshot up to poolTTL old: a card freed moments ago still reads as
 		// taken. Refusing here is expensive, because kube-scheduler parks the
@@ -566,7 +569,7 @@ func (dev *RemoteGPUDevices) Fit(devices []*device.DeviceUsage, request device.C
 		// still needs a reason for it.
 		cards, _ := dev.pool.allocationSnapshot()
 		if intact := dev.pool.matchingServers(selector, dev.serversStillWhole(byServer, servers, cards)); len(intact) > 0 {
-			fit, tmpDevs, reason, _ = dev.tryFit(byServer, intact, request, requirements, pod, own, allocated)
+			fit, tmpDevs, reason, _ = dev.tryFit(byServer, intact, request, requirements, sched, own)
 		}
 	}
 	if fit {
@@ -882,7 +885,8 @@ func pick(cards []cardState, request device.ContainerDeviceRequest, reason map[s
 // tryFit picks the server and cards the request should come from. It reads
 // pool reservations, so the same call can answer differently before and after
 // a refresh.
-func (dev *RemoteGPUDevices) tryFit(byServer map[string][]*device.DeviceUsage, servers []string, request device.ContainerDeviceRequest, requirements []phasedRequest, pod *corev1.Pod, own map[string]share, allocated *device.PodDevices) (bool, map[string]device.ContainerDevices, map[string]int, bool) {
+func (dev *RemoteGPUDevices) tryFit(byServer map[string][]*device.DeviceUsage, servers []string, request device.ContainerDeviceRequest, requirements []phasedRequest, sched *device.SchedulingContext, own map[string]share) (bool, map[string]device.ContainerDevices, map[string]int, bool) {
+	pod := sched.Pod
 	tmpDevs := map[string]device.ContainerDevices{}
 	reason := map[string]int{}
 	contended := false
@@ -890,7 +894,14 @@ func (dev *RemoteGPUDevices) tryFit(byServer map[string][]*device.DeviceUsage, s
 	// Missing or changed cards and failed reservation reads must not be
 	// treated as free just because the caller's cached usage still reports
 	// them healthy. Cards and holders are read under one lock.
-	live, holders := dev.pool.snapshotFor(pod)
+	var live map[string]device.DeviceInfo
+	var holders map[string]cardUsage
+	var full map[string]bool
+	if sched.Remote != nil {
+		live, holders, full = dev.pool.trialSnapshot(pod, sched.Remote, servers)
+	} else {
+		live, holders = dev.pool.snapshotFor(pod)
+	}
 	whole := map[string]bool{}
 	for _, server := range dev.serversStillWhole(byServer, servers, live) {
 		whole[server] = true
@@ -905,6 +916,10 @@ func (dev *RemoteGPUDevices) tryFit(byServer map[string][]*device.DeviceUsage, s
 	isMutex := util.PolicyContains(util.GetGPUSchedulerPolicyByPod(device.GPUSchedulerPolicy, pod), util.GPUSchedulerPolicyMutex)
 	candidates := make([]candidate, 0, len(servers))
 	for _, server := range servers {
+		if full[server] {
+			reason[common.NodeInsufficientDevice]++
+			continue
+		}
 		if !whole[server] {
 			reason[common.CardNotHealth] += len(byServer[server])
 			continue
@@ -953,7 +968,7 @@ func (dev *RemoteGPUDevices) tryFit(byServer map[string][]*device.DeviceUsage, s
 		for _, i := range c.picked {
 			grants = append(grants, grant(c.cards[i], request))
 		}
-		if !device.FitPodQuota(pod, allocated, RemoteGPUDevice, grants) {
+		if !sched.FitPodQuota(RemoteGPUDevice, grants) {
 			reason[common.ResourceQuotaNotFit] += len(c.picked)
 			continue
 		}

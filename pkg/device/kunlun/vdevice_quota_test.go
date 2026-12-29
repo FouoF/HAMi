@@ -76,7 +76,7 @@ func TestKunlunVDevices_Fit_RespectsMemoryQuota(t *testing.T) {
 					Health: true, Count: 4, Totalmem: KunlunMaxMemory, Totalcore: 100})
 			}
 
-			fit, got, reason := dev.Fit(cards, request, pod, &device.NodeInfo{}, &device.PodDevices{})
+			fit, got, reason := dev.Fit(device.NewSchedulingContext(pod, &device.NodeInfo{}, &device.PodDevices{}), cards, request)
 			if limit == 0 {
 				assert.Assert(t, !fit)
 				assert.Assert(t, common.ParseReason(reason)[common.ResourceQuotaNotFit] > 0, "reason: %s", reason)

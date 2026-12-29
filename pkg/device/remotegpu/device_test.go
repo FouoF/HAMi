@@ -117,13 +117,13 @@ func TestFit_ConfinesAllocationToOneServer(t *testing.T) {
 	// Fit can be called without pod metadata; in that case it falls back to
 	// validating the current container request.
 	registerFitDevices(dev, devices)
-	fit, _, reason := dev.Fit(devices, request(2, 0), nil, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(nil, nil, nil), devices, request(2, 0))
 	assert.Equal(t, fit, false)
 	assert.Assert(t, reason != "", "expected a rejection reason")
 
 	// One card is satisfiable. The servers are the same size, so the tie breaks
 	// on name and the choice is repeatable.
-	fit, allocated, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-1")
@@ -144,7 +144,7 @@ func TestFit_ServerPoolSelectorFiltersCandidates(t *testing.T) {
 	}}}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, reason := dev.Fit(devices, request(1, 0), pod, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-b/GPU-b")
 }
@@ -167,7 +167,7 @@ func TestFit_ServerPoolSelectorRejectsNoMatchAndInvalidInput(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{LupineServerSelectorAnno: tt.selector}}}
-			fit, allocated, reason := dev.Fit(devices, request(1, 0), pod, nil, nil)
+			fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 0))
 			assert.Equal(t, fit, false)
 			assert.Equal(t, len(allocated), 0)
 			assert.Assert(t, cmp.Contains(reason, tt.want))
@@ -178,7 +178,7 @@ func TestFit_ServerPoolSelectorRejectsNoMatchAndInvalidInput(t *testing.T) {
 func TestFit_SelectorWithEmptyPoolReportsNoServer(t *testing.T) {
 	dev := InitRemoteGPUDevice(testConfig())
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{LupineServerSelectorAnno: "gpu-pool=inference"}}}
-	fit, _, reason := dev.Fit(nil, request(1, 0), pod, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), nil, request(1, 0))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, reason, errNoPool.Error())
 }
@@ -189,7 +189,7 @@ func TestFit_SelectorRejectsPreviouslyCommittedNonmatchingServer(t *testing.T) {
 	devices := []*device.DeviceUsage{card("gpu-a", "GPU-a", 40000), card("gpu-b", "GPU-b", 40000)}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{LupineServerSelectorAnno: "gpu-pool=inference"}}}
 	allocated := device.PodDevices{RemoteGPUCommonWord: device.PodSingleDevice{device.ContainerDevices{{UUID: "gpu-a/GPU-a", Type: RemoteGPUCommonWord}}}}
-	fit, _, reason := dev.Fit(devices, request(1, 0), pod, nil, &allocated)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, &allocated), devices, request(1, 0))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, reason, errNoMatchingLupineServer.Error())
 }
@@ -207,7 +207,7 @@ func TestFit_SelectorIsRecheckedAfterForcedRefresh(t *testing.T) {
 	nodes[0].Labels["gpu-pool"] = "training"
 	stubFleet(t, nodes, nil, nil)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{LupineServerSelectorAnno: "gpu-pool=inference"}}}
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), pod, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, false, "the refreshed server no longer matches")
 	assert.Assert(t, reason != "")
 }
@@ -235,7 +235,7 @@ func TestFit_MultiContainerStaysOnSelectedServer(t *testing.T) {
 	// The memory filter makes the first container select gpu-b even though
 	// gpu-a sorts first.
 	registerFitDevices(dev, devices)
-	fit1, alloc1, _ := dev.Fit(devices, request(1, 2000), &corev1.Pod{}, nil, allocated)
+	fit1, alloc1, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, allocated), devices, request(1, 2000))
 	assert.Equal(t, fit1, true)
 	assert.Equal(t, alloc1[RemoteGPUCommonWord][0].UUID, "gpu-b/GPU-1")
 	assert.Equal(t, len(alloc1[RemoteGPUCommonWord]), 1, "a container takes only what it asked for")
@@ -247,7 +247,7 @@ func TestFit_MultiContainerStaysOnSelectedServer(t *testing.T) {
 
 	// gpu-a sorts first and is free, but the later container must stay on the
 	// server the pod is already connected to.
-	fit2, alloc2, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, allocated)
+	fit2, alloc2, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, allocated), devices, request(1, 0))
 	assert.Equal(t, fit2, true)
 	assert.Equal(t, len(alloc2[RemoteGPUCommonWord]), 1)
 	assert.Equal(t, serverOf(alloc2[RemoteGPUCommonWord][0].UUID), "gpu-b")
@@ -288,7 +288,7 @@ func TestFit_SelectsServerForEveryContainerRequest(t *testing.T) {
 			assert.NilError(t, err)
 
 			registerFitDevices(dev, devices)
-			fit, allocated, reason := dev.Fit(devices, first, pod, nil, nil)
+			fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, first)
 			if !fit {
 				t.Fatalf("Fit rejected a pod with a valid single-server placement: %s", reason)
 			}
@@ -313,7 +313,7 @@ func TestFit_ChecksCardCountAndMemoryPerContainer(t *testing.T) {
 	assert.NilError(t, err)
 
 	registerFitDevices(dev, devices)
-	fit, allocated, reason := dev.Fit(devices, first, pod, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, first)
 	if !fit {
 		t.Fatalf("Fit rejected independently satisfiable requests: %s", reason)
 	}
@@ -330,7 +330,7 @@ func TestFit_FailureReasonsCountCardsAndServers(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, _, reason := dev.Fit(devices, request(2, 60000), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(2, 60000))
 	assert.Equal(t, fit, false)
 	reasons := common.ParseReason(reason)
 	assert.Equal(t, reasons[common.CardInsufficientMemory], 3, "count undersized cards, not servers")
@@ -348,14 +348,14 @@ func TestFit_FailureReasonsCountTakenAndSmallCards(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, _, reason := dev.Fit(devices, request(2, 60000), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(2, 60000))
 	assert.Equal(t, fit, false)
 	reasons := common.ParseReason(reason)
 	assert.Equal(t, reasons[common.CardInsufficientMemory], 2)
 	assert.Equal(t, reasons[common.CardTimeSlicingExhausted], 1, "the occupied card has no share left")
 	assert.Equal(t, reasons[common.NodeInsufficientDevice], 2)
 
-	fit, _, reason = dev.Fit(devices, request(2, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(2, 0))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.ExclusiveDeviceAllocateConflict], 1, "a whole card cannot be taken from under a holder")
 }
@@ -369,7 +369,7 @@ func TestFit_MultiContainerRejectsOtherServerFallback(t *testing.T) {
 
 	allocated := &device.PodDevices{}
 	registerFitDevices(dev, devices)
-	fit1, alloc1, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, allocated)
+	fit1, alloc1, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, allocated), devices, request(1, 0))
 	assert.Equal(t, fit1, true)
 	assert.Equal(t, alloc1[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-1")
 
@@ -378,7 +378,7 @@ func TestFit_MultiContainerRejectsOtherServerFallback(t *testing.T) {
 
 	// gpu-b can meet the second container's memory request, but the committed
 	// gpu-a server cannot. Fit must reject rather than changing endpoints.
-	fit2, alloc2, reason := dev.Fit(devices, request(1, 60000), &corev1.Pod{}, nil, allocated)
+	fit2, alloc2, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, allocated), devices, request(1, 60000))
 	assert.Equal(t, fit2, false, "multi-container pod must not span multiple lupine servers")
 	assert.Equal(t, len(alloc2[RemoteGPUCommonWord]), 0)
 	assert.Assert(t, reason != "")
@@ -389,14 +389,14 @@ func TestFit_MemoryRequestTakesItsShare(t *testing.T) {
 	devices := []*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, _ := dev.Fit(devices, request(1, 2000), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 2000))
 	assert.Equal(t, fit, true)
 	got := allocated[RemoteGPUCommonWord][0]
 	assert.Equal(t, got.Usedmem, int64(2000))
 	assert.Equal(t, got.Usedcores, int64(0))
 
 	// A count alone takes the card whole.
-	fit, allocated, _ = dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true)
 	got = allocated[RemoteGPUCommonWord][0]
 	assert.Equal(t, got.Usedmem, int64(40000))
@@ -406,7 +406,7 @@ func TestFit_MemoryRequestTakesItsShare(t *testing.T) {
 	// the card is taken whole.
 	RemoteGPULibImage = ""
 	t.Cleanup(func() { InitRemoteGPUDevice(testConfig()) })
-	fit, allocated, _ = dev.Fit(devices, request(1, 2000), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 2000))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].Usedmem, int64(40000))
 }
@@ -460,7 +460,7 @@ func TestFit_RespectsMemoryQuota(t *testing.T) {
 			if tt.allocated != nil {
 				prior = &tt.allocated
 			}
-			fit, allocated, reason := dev.Fit(devices, request(1, tt.memreq), pod, nil, prior)
+			fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, prior), devices, request(1, tt.memreq))
 			var gotMem int64
 			if len(allocated[RemoteGPUCommonWord]) > 0 {
 				gotMem = allocated[RemoteGPUCommonWord][0].Usedmem
@@ -484,7 +484,7 @@ func TestFit_RejectsUnfitCards(t *testing.T) {
 	small := card("gpu-a", "GPU-3", 1000)
 
 	registerFitDevices(dev, []*device.DeviceUsage{unhealthy, busy, small})
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{unhealthy, busy, small}, request(1, 2000), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{unhealthy, busy, small}, request(1, 2000))
 	assert.Equal(t, fit, false)
 	assert.Assert(t, reason != "")
 }
@@ -496,14 +496,14 @@ func TestFit_HonorsClusterWideReservation(t *testing.T) {
 	free := card("gpu-a", "GPU-1", 40000)
 
 	registerFitDevices(dev, []*device.DeviceUsage{free})
-	fit, _, _ := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, true)
 
 	dev.pool.mu.Lock()
 	dev.pool.inUse[free.ID] = map[string]share{"other": {users: 1, mem: 40000}}
 	dev.pool.mu.Unlock()
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, false)
 	assert.Assert(t, reason != "")
 }
@@ -527,7 +527,7 @@ func TestFit_RereadsBeforeRejectingOverAStaleBooking(t *testing.T) {
 	dev := InitRemoteGPUDevice(testConfig())
 	dev.pool.snapshot(context.Background())
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, false, "the holder still has the card")
 	assert.Assert(t, reason != "")
 
@@ -536,7 +536,7 @@ func TestFit_RereadsBeforeRejectingOverAStaleBooking(t *testing.T) {
 	stubFleet(t, nodes, nil, nil)
 	dev.pool.forcedAt = dev.pool.forcedAt.Add(-forceInterval - time.Second)
 
-	fit, allocated, _ := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, true, "a freed card is handed out without waiting for poolTTL")
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, free.ID)
 }
@@ -579,7 +579,7 @@ func TestFit_RejectsMissingDeviceAfterRefresh(t *testing.T) {
 				assert.NilError(t, err)
 			}
 
-			fit, allocated, _ := dev.Fit(cached, request(1, 0), &corev1.Pod{}, nil, nil)
+			fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), cached, request(1, 0))
 			assert.Check(t, !fit, "a stale card missing from the refreshed pool must not fit")
 			assert.Check(t, len(allocated[RemoteGPUCommonWord]) == 0)
 			assert.Equal(t, podListCalls, 1, "both paths must exercise the failed reservation refresh")
@@ -588,7 +588,7 @@ func TestFit_RejectsMissingDeviceAfterRefresh(t *testing.T) {
 			_, endpointExists := dev.pool.endpoint("gpu-a")
 			assert.Assert(t, endpointExists, "an endpoint alone must not establish device identity")
 
-			fit, allocated, _ = dev.Fit(cached, request(1, 0), &corev1.Pod{}, nil, nil)
+			fit, allocated, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), cached, request(1, 0))
 			assert.Check(t, !fit, "a later cached call must not bypass the forced retry's identity check")
 			assert.Check(t, len(allocated[RemoteGPUCommonWord]) == 0)
 			assert.Equal(t, podListCalls, 1)
@@ -613,7 +613,7 @@ func TestFit_RejectsChangedServerFromCachedUsage(t *testing.T) {
 			dev.pool.fetchedAt = time.Time{}
 			dev.pool.snapshot(context.Background())
 			for range 2 {
-				fit, allocated, reason := dev.Fit(cached, request(1, 0), &corev1.Pod{}, nil, nil)
+				fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), cached, request(1, 0))
 				assert.Check(t, !fit, "cached usage must describe the whole current server: %s", reason)
 				assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 0)
 			}
@@ -662,7 +662,7 @@ func TestFit_FailedReservationRefreshBlocksStaleHealthyUsage(t *testing.T) {
 		return nil, nil
 	}
 
-	fit, allocated, reason := dev.Fit(usage, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), usage, request(1, 0))
 	assert.Check(t, !fit, "forced retry must reject stale healthy usage when reservation ownership is unknown")
 	assert.Check(t, len(allocated[RemoteGPUCommonWord]) == 0, "the occupied server must not be allocated")
 	assert.Check(t, cmp.Contains(reason, common.CardNotHealth))
@@ -670,7 +670,7 @@ func TestFit_FailedReservationRefreshBlocksStaleHealthyUsage(t *testing.T) {
 	assert.Equal(t, metricsCalls, 1, "the forced refresh must have cleared the old busy report")
 
 	// Another candidate node can still carry the old healthy scheduler view.
-	fit, _, _ = dev.Fit(usage, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), usage, request(1, 0))
 	assert.Check(t, !fit, "cached usage must also be blocked without another forced refresh")
 	assert.Equal(t, podListCalls, 1)
 	assert.Assert(t, usage[0].Health, "fitting must not rewrite the caller's cached usage")
@@ -680,14 +680,14 @@ func TestFit_FailedReservationRefreshBlocksStaleHealthyUsage(t *testing.T) {
 	_, err = dev.GetNodeDevices(clientNode)
 	assert.NilError(t, err)
 	assert.Assert(t, dev.pool.reserved(usage[0].ID), "recovery must restore the bound owner's reservation")
-	fit, _, _ = dev.Fit(usage, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), usage, request(1, 0))
 	assert.Check(t, !fit, "a successful Pod list must not release an existing owner")
 
 	owners = nil
 	dev.pool.fetchedAt = time.Time{}
 	_, err = dev.GetNodeDevices(clientNode)
 	assert.NilError(t, err)
-	fit, allocated, reason = dev.Fit(usage, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, reason = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), usage, request(1, 0))
 	assert.Assert(t, fit, reason)
 	assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, usage[0].ID)
@@ -736,7 +736,7 @@ func TestFit_ConcurrentRefreshKeepsHealthAndReservationsConsistent(t *testing.T)
 	unexpectedFits := 0
 	for range 10000 {
 		req := request(1, 0)
-		fit, _, _, _ := dev.tryFit(usage, []string{"gpu-a"}, req, []phasedRequest{{request: req}}, &corev1.Pod{}, nil, nil)
+		fit, _, _, _ := dev.tryFit(usage, []string{"gpu-a"}, req, []phasedRequest{{request: req}}, device.NewSchedulingContext(&corev1.Pod{}, nil, nil), nil)
 		if fit {
 			unexpectedFits++
 		}
@@ -761,7 +761,7 @@ func TestFit_FailedPodListLeavesCardsBesideABusyUnregisteredOneFree(t *testing.T
 	assert.Assert(t, dev.pool.deviceHealth()["gpu-a/GPU-1"], "the known free card retains its health")
 	dev.pool.forcedAt = time.Now() // Also exercise cached Fit without another read.
 	for range 2 {
-		fit, allocated, reason := dev.Fit([]*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0), &corev1.Pod{}, nil, nil)
+		fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0))
 		assert.Check(t, fit, "a busy card outside usage leaves the registered card free: %s", reason)
 		assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1)
 	}
@@ -769,7 +769,7 @@ func TestFit_FailedPodListLeavesCardsBesideABusyUnregisteredOneFree(t *testing.T
 	stubServerUsage(t, map[string][]string{"10.0.0.5:14833": {}})
 	dev.pool.fetchedAt = time.Time{}
 	dev.pool.snapshot(context.Background())
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{card("gpu-a", "GPU-1", 40000)}, request(1, 0))
 	assert.Check(t, fit, "successful recovery releases the server: %s", reason)
 }
 
@@ -795,13 +795,13 @@ func TestFit_DoesNotHandOutAServerTheForcedRefreshRemoved(t *testing.T) {
 	stubFleet(t, nil, nil, nil)
 	dev.pool.forcedAt = dev.pool.forcedAt.Add(-forceInterval - time.Second)
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, false, "a card whose server has gone is not free, it is absent")
 	assert.Assert(t, reason != "")
 	_, ok := dev.pool.endpoint("gpu-a")
 	assert.Assert(t, !ok, "and there is no endpoint left to point a client at")
 
-	fit, _, _ = dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, false, "a cached read must also reject a card absent from an empty pool")
 }
 
@@ -852,7 +852,7 @@ func TestFit_HandsOutACardOfAServerThatGainedOne(t *testing.T) {
 		[]*device.DeviceInfo{gpu("GPU-1", 40000), gpu("GPU-2", 40000)})}, nil, nil)
 	dev.pool.forcedAt = dev.pool.forcedAt.Add(-forceInterval - time.Second)
 
-	fit, allocated, reason := dev.Fit([]*device.DeviceUsage{free}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{free}, request(1, 0))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, free.ID)
 }
@@ -861,7 +861,7 @@ func TestFit_SkipsDevicesWithoutServerPrefix(t *testing.T) {
 	dev := InitRemoteGPUDevice(testConfig())
 	orphan := &device.DeviceUsage{ID: "GPU-no-server", Totalmem: 40000, Totalcore: 100, Health: true}
 
-	fit, _, _ := dev.Fit([]*device.DeviceUsage{orphan}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{orphan}, request(1, 0))
 	assert.Equal(t, fit, false)
 }
 
@@ -1142,7 +1142,7 @@ func TestFit_TakesOnlyTheCardsAskedFor(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1)
 }
@@ -1160,12 +1160,12 @@ func TestFit_PrefersTheSmallestSufficientServer(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, serverOf(allocated[RemoteGPUCommonWord][0].UUID), "gpu-b")
 
 	// Two cards no longer fit on the small server, so the large one is used.
-	fit, allocated, _ = dev.Fit(devices, request(2, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(2, 0))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, serverOf(allocated[RemoteGPUCommonWord][0].UUID), "gpu-a")
 	assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 2)
@@ -1183,11 +1183,11 @@ func TestFit_OtherCardsOfABusyServerStayOnOffer(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, _ := dev.Fit(devices, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-A2")
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{busy}, request(1, 0), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), []*device.DeviceUsage{busy}, request(1, 0))
 	assert.Equal(t, fit, false, "the busy card itself is not on offer")
 	assert.Assert(t, reason != "")
 }
@@ -1201,12 +1201,12 @@ func TestFit_CountsOnlyCardsThatMeetTheRequest(t *testing.T) {
 	}
 
 	registerFitDevices(dev, devices)
-	fit, allocated, _ := dev.Fit(devices, request(1, 2000), &corev1.Pod{}, nil, nil)
+	fit, allocated, _ := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(1, 2000))
 	assert.Equal(t, fit, true)
 	assert.Equal(t, len(allocated[RemoteGPUCommonWord]), 1)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-A1")
 
-	fit, _, reason := dev.Fit(devices, request(2, 2000), &corev1.Pod{}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, nil), devices, request(2, 2000))
 	assert.Equal(t, fit, false, "only one card is big enough")
 	assert.Assert(t, reason != "")
 }
@@ -1279,15 +1279,15 @@ func TestFit_PodsShareACardByMemory(t *testing.T) {
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b"}}
 
-	fit, allocated, reason := dev.Fit(devices, request(1, 8000), pod, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 8000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].Usedmem, int64(8000))
 
-	fit, _, reason = dev.Fit(devices, request(1, 12000), pod, nil, nil)
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 12000))
 	assert.Equal(t, fit, false, "only 10000 MiB is left")
 	assert.Equal(t, common.ParseReason(reason)[common.CardInsufficientMemory], 1)
 
-	fit, _, reason = dev.Fit(devices, request(1, 0), pod, nil, nil)
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, false, "a whole card cannot be taken while another pod is on it")
 	assert.Equal(t, common.ParseReason(reason)[common.ExclusiveDeviceAllocateConflict], 1)
 }
@@ -1307,11 +1307,11 @@ func TestFit_WholeCardsAndSplitCountBoundSharing(t *testing.T) {
 	dev.pool.snapshot(context.Background())
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c", UID: "uid-c"}}
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}, request(1, 1000), pod, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}, request(1, 1000))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.ExclusiveDeviceAllocateConflict], 1)
 
-	fit, _, reason = dev.Fit([]*device.DeviceUsage{shareCard("gpu-a", "GPU-2", 40000, 2)}, request(1, 1000), pod, nil, nil)
+	fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, nil, nil), []*device.DeviceUsage{shareCard("gpu-a", "GPU-2", 40000, 2)}, request(1, 1000))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.CardTimeSlicingExhausted], 1)
 }
@@ -1325,11 +1325,11 @@ func TestFit_SplitsAServerBetweenPods(t *testing.T) {
 	dev.pool.snapshot(context.Background())
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10), shareCard("gpu-a", "GPU-2", 40000, 10)}
 
-	fit, allocated, reason := dev.Fit(devices, request(1, 0), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-2")
 
-	fit, _, _ = dev.Fit(devices, request(2, 0), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil)
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil), devices, request(2, 0))
 	assert.Equal(t, fit, false, "only one card of the server is left")
 }
 
@@ -1342,7 +1342,7 @@ func TestFit_SharedRequestPacksTheFullestCard(t *testing.T) {
 	dev.pool.snapshot(context.Background())
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10), shareCard("gpu-a", "GPU-2", 40000, 10)}
 
-	fit, allocated, reason := dev.Fit(devices, request(1, 5000), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil), devices, request(1, 5000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-2")
 }
@@ -1358,7 +1358,7 @@ func TestFit_PartialGrantsOfAPodAreNotAWholeCard(t *testing.T) {
 		{{UUID: "gpu-a/GPU-1", Type: RemoteGPUCommonWord, Usedmem: 20000}},
 	}}
 
-	fit, _, reason := dev.Fit(devices, request(1, 20000), &corev1.Pod{}, nil, &prior)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{}, nil, &prior), devices, request(1, 20000))
 	assert.Equal(t, fit, false, "the card is already fully given out")
 	assert.Equal(t, common.ParseReason(reason)[common.CardInsufficientMemory], 1)
 }
@@ -1380,13 +1380,13 @@ func TestFit_QualifiesAServerForThePodsContainersTogether(t *testing.T) {
 	first, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 	assert.NilError(t, err)
 
-	fit, allocated, reason := dev.Fit(devices, first, pod, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, first)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, serverOf(allocated[RemoteGPUCommonWord][0].UUID), "gpu-b",
 		"gpu-a is smaller, but has room for one container only")
 
 	prior := device.PodDevices{RemoteGPUCommonWord: device.PodSingleDevice{allocated[RemoteGPUCommonWord]}}
-	fit, allocated, reason = dev.Fit(devices, first, pod, nil, &prior)
+	fit, allocated, reason = dev.Fit(device.NewSchedulingContext(pod, nil, &prior), devices, first)
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, serverOf(allocated[RemoteGPUCommonWord][0].UUID), "gpu-b")
 }
@@ -1401,8 +1401,7 @@ func TestFit_UsesTheCurrentSplitCount(t *testing.T) {
 	dev := InitRemoteGPUDevice(testConfig())
 	dev.pool.snapshot(context.Background())
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}, request(1, 1000),
-		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil), []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}, request(1, 1000))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.CardTimeSlicingExhausted], 1)
 }
@@ -1415,8 +1414,7 @@ func TestFit_NoSharingBesideAWholeGrantOnAGrownCard(t *testing.T) {
 	dev := InitRemoteGPUDevice(testConfig())
 	dev.pool.snapshot(context.Background())
 
-	fit, _, reason := dev.Fit([]*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 80000, 10)}, request(1, 10000),
-		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil), []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 80000, 10)}, request(1, 10000))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.ExclusiveDeviceAllocateConflict], 1)
 }
@@ -1441,7 +1439,7 @@ func TestFit_OrdinaryInitContainerGivesItsCardBack(t *testing.T) {
 		first, err := dev.GenerateResourceRequests(&pod.Spec.InitContainers[0])
 		assert.NilError(t, err)
 
-		fit, allocated, reason := dev.Fit(devices, first, pod, nil, nil)
+		fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, first)
 		assert.Equal(t, fit, !sidecar, "sidecar=%v: %s", sidecar, reason)
 		if sidecar {
 			continue
@@ -1449,7 +1447,7 @@ func TestFit_OrdinaryInitContainerGivesItsCardBack(t *testing.T) {
 		prior := device.PodDevices{RemoteGPUCommonWord: device.PodSingleDevice{allocated[RemoteGPUCommonWord]}}
 		second, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 		assert.NilError(t, err)
-		fit, _, reason = dev.Fit(devices, second, pod, nil, &prior)
+		fit, _, reason = dev.Fit(device.NewSchedulingContext(pod, nil, &prior), devices, second)
 		assert.Equal(t, fit, true, reason)
 	}
 }
@@ -1502,7 +1500,7 @@ func TestFit_RereadsWhenALaterContainerIsBlocked(t *testing.T) {
 	first, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 	assert.NilError(t, err)
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-A", 40000, 10), shareCard("gpu-a", "GPU-B", 40000, 10)}
-	fit, _, reason := dev.Fit(devices, first, pod, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, first)
 	assert.Equal(t, fit, true, reason)
 }
 
@@ -1514,9 +1512,9 @@ func TestFit_IgnoresThePodsOwnBooking(t *testing.T) {
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}
 	registerFitDevices(dev, devices)
 
-	fit, _, reason := dev.Fit(devices, request(1, 0), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-b"}}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, true, reason)
-	fit, _, _ = dev.Fit(devices, request(1, 0), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil)
+	fit, _, _ = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-c"}}, nil, nil), devices, request(1, 0))
 	assert.Equal(t, fit, false, "but it is for every other pod")
 }
 
@@ -1612,7 +1610,7 @@ func TestFit_SkipsServerOverMemoryQuota(t *testing.T) {
 	registerFitDevices(dev, devices)
 	req, err := dev.GenerateResourceRequests(&pod.Spec.Containers[0])
 	assert.NilError(t, err)
-	fit, allocated, reason := dev.Fit(devices, req, pod, nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, req)
 	assert.Assert(t, fit, "expected gpu-b to fit: %s", reason)
 	got := allocated[RemoteGPUCommonWord]
 	assert.Equal(t, len(got), 1)
@@ -1622,7 +1620,7 @@ func TestFit_SkipsServerOverMemoryQuota(t *testing.T) {
 	pinned := pod.DeepCopy()
 	pinned.Spec.InitContainers = []corev1.Container{requestingContainer("setup", 1, 2000)}
 	prior := device.PodDevices{RemoteGPUCommonWord: {{{UUID: devices[0].ID, Type: RemoteGPUCommonWord, Usedmem: 2000}}}}
-	fit, allocated, reason = dev.Fit(devices, req, pinned, nil, &prior)
+	fit, allocated, reason = dev.Fit(device.NewSchedulingContext(pinned, nil, &prior), devices, req)
 	assert.Assert(t, !fit && len(allocated) == 0, "must not switch servers: %v", allocated)
 	assert.Assert(t, strings.Contains(reason, common.ResourceQuotaNotFit), "reason: %s", reason)
 
@@ -1630,7 +1628,7 @@ func TestFit_SkipsServerOverMemoryQuota(t *testing.T) {
 	lower := quota.DeepCopy()
 	lower.Spec.Hard[corev1.ResourceName("requests."+RemoteGPUResourceMemory)] = resource.MustParse("39999")
 	qm.UpdateQuota(quota, lower)
-	fit, allocated, reason = dev.Fit(devices, req, pod, nil, nil)
+	fit, allocated, reason = dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, req)
 	assert.Assert(t, !fit && len(allocated) == 0)
 	assert.Equal(t, common.ParseReason(reason)[common.ResourceQuotaNotFit], 2)
 	assert.Equal(t, (*qm.GetResourceQuota()[pod.Namespace])[RemoteGPUResourceMemory].Used, int64(0))
@@ -1652,11 +1650,11 @@ func TestFit_MutexSkipsCardsOtherPodsUse(t *testing.T) {
 	dev.pool.snapshot(context.Background())
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10), shareCard("gpu-a", "GPU-2", 40000, 10)}
 
-	fit, allocated, reason := dev.Fit(devices, request(1, 5000), mutexPod("uid-b"), nil, nil)
+	fit, allocated, reason := dev.Fit(device.NewSchedulingContext(mutexPod("uid-b"), nil, nil), devices, request(1, 5000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-2")
 
-	fit, allocated, reason = dev.Fit(devices, request(1, 5000), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c", UID: "uid-c"}}, nil, nil)
+	fit, allocated, reason = dev.Fit(device.NewSchedulingContext(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "c", UID: "uid-c"}}, nil, nil), devices, request(1, 5000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, allocated[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-1", "without mutex the pod still shares the used card")
 }
@@ -1668,7 +1666,7 @@ func TestFit_MutexRefusesTheOnlyUsedCard(t *testing.T) {
 	dev.pool.snapshot(context.Background())
 	devices := []*device.DeviceUsage{shareCard("gpu-a", "GPU-1", 40000, 10)}
 
-	fit, _, reason := dev.Fit(devices, request(1, 5000), mutexPod("uid-b"), nil, nil)
+	fit, _, reason := dev.Fit(device.NewSchedulingContext(mutexPod("uid-b"), nil, nil), devices, request(1, 5000))
 	assert.Equal(t, fit, false)
 	assert.Equal(t, common.ParseReason(reason)[common.ExclusiveDeviceAllocateConflict], 1, reason)
 }
@@ -1683,14 +1681,14 @@ func TestFit_MutexPodSharesItsOwnCard(t *testing.T) {
 	pod := mutexPod("uid-b")
 	pod.Spec.Containers = []corev1.Container{requestingContainer("first", 1, 5000), requestingContainer("second", 1, 5000)}
 
-	fit, first, reason := dev.Fit(devices, request(1, 5000), pod, nil, nil)
+	fit, first, reason := dev.Fit(device.NewSchedulingContext(pod, nil, nil), devices, request(1, 5000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, first[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-1")
 	devices[0].Used = 1
 	devices[0].Usedmem = 5000
 	allocated := &device.PodDevices{RemoteGPUCommonWord: device.PodSingleDevice{first[RemoteGPUCommonWord]}}
 
-	fit, second, reason := dev.Fit(devices, request(1, 5000), pod, nil, allocated)
+	fit, second, reason := dev.Fit(device.NewSchedulingContext(pod, nil, allocated), devices, request(1, 5000))
 	assert.Equal(t, fit, true, reason)
 	assert.Equal(t, second[RemoteGPUCommonWord][0].UUID, "gpu-a/GPU-1")
 }
@@ -1708,4 +1706,41 @@ func TestReleaseUnpinnedReservation(t *testing.T) {
 	dev.UnpinReservation(pod, false)
 	dev.ReleaseUnpinnedReservation(pod)
 	assert.Assert(t, !dev.pool.reserved("gpu-a/GPU-1"))
+}
+
+func TestFrameworkTrialAndReservation(t *testing.T) {
+	dev := InitRemoteGPUDevice(testConfig())
+	d := card("server", "GPU-1", 40000)
+	d.Count = 4
+	devices := []*device.DeviceUsage{d}
+	registerFitDevices(dev, devices)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "first"}}
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "second"}}
+	raw := device.PodDevices{RemoteGPUCommonWord: {{{UUID: d.ID, Type: RemoteGPUCommonWord, Usedmem: 24000}}}}
+	trial := device.NewSchedulingContext(other, nil, nil)
+	trial.Remote = &device.RemoteUsage{Added: []*device.PodInfo{{Pod: pod, NodeID: "other-client", RawDevices: raw}}}
+	fit, _, _ := dev.Fit(trial, devices, request(1, 20000))
+	assert.Assert(t, !fit)
+	fit, _, _ = dev.Fit(trial, devices, request(1, 10000))
+	assert.Assert(t, fit)
+	dev.pool.endpoints["server"] = "10.0.0.5:65534"
+	fit, _, _ = dev.Fit(trial, devices, request(1, 10000))
+	assert.Assert(t, !fit)
+	assert.Equal(t, len(dev.pool.held), 0)
+	assert.Equal(t, len(dev.pool.heldEndpoints), 0)
+	annotations := map[string]string{}
+	assert.NilError(t, dev.Reserve(pod, raw, annotations))
+	assert.Equal(t, annotations[LupineServerAnno], "10.0.0.5:65535")
+	assert.Assert(t, dev.pool.binding["first"])
+	smaller := device.PodDevices{RemoteGPUCommonWord: {{{UUID: d.ID, Type: RemoteGPUCommonWord, Usedmem: 10000}}}}
+	assert.ErrorContains(t, dev.Reserve(other, smaller, map[string]string{}), "endpoint")
+	assert.Equal(t, len(dev.pool.held[d.ID]), 1)
+	dev.pool.endpoints["server"] = "10.0.0.5:14833"
+	assert.ErrorContains(t, dev.Reserve(other, raw, map[string]string{}), "no longer available")
+	trial.Remote = &device.RemoteUsage{Removed: []string{"first"}}
+	fit, _, _ = dev.Fit(trial, devices, request(1, 20000))
+	assert.Assert(t, fit)
+	dev.UnpinReservation(pod, false)
+	dev.ReleaseReservation(pod)
+	assert.NilError(t, dev.Reserve(other, raw, map[string]string{}))
 }
