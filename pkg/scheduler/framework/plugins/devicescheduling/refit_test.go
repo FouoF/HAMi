@@ -92,6 +92,8 @@ func TestRefitRespectsGPUReservation(t *testing.T) {
 	p.allocations.ReplaceReservation(r.UID, nil)
 	response = p.Refit(t.Context(), req, "token")
 	require.True(t, response.Succeeded, response.FailureReason)
+	requireOutcome(t, p, "allocation_failures", "refit", gpu, "no_fit", 1)
+	requireOutcome(t, p, "allocations", "refit", gpu, "none", 1)
 	require.Equal(t, "GPU-1", p.allocations.Lookup(pod.UID).Info.RawDevices[gpu][0][0].UUID)
 	written, err := cs.CoreV1().Pods("ns").Get(t.Context(), "job", metav1.GetOptions{})
 	require.NoError(t, err)

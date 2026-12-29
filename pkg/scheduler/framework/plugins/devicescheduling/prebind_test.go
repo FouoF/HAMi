@@ -20,13 +20,17 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	corelisters "k8s.io/client-go/listers/core/v1"
 	clienttesting "k8s.io/client-go/testing"
+	toolscache "k8s.io/client-go/tools/cache"
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -139,9 +143,67 @@ func TestPreBindRejectsRecreatedPod(t *testing.T) {
 	client.PrependReactor("get", "pods", func(clienttesting.Action) (bool, runtime.Object, error) { return true, current, nil })
 	require.Equal(t, fwk.Error, p.PreBind(t.Context(), state, pod, "a").Code())
 	p.Unreserve(t.Context(), state, pod, "a")
+	p.Unreserve(t.Context(), state, pod, "a")
+	requireOutcome(t, p, "allocation_failures", "bind", vendor, "identity", 1)
+	requireOutcome(t, p, "bind_rollbacks", "bind", vendor, "identity", 1)
 	require.Zero(t, b.locks.Load())
 	require.Nil(t, p.allocations.Lookup(pod.UID))
 	for _, action := range client.Actions() {
 		require.NotEqual(t, "patch", action.GetVerb())
 	}
+}
+
+func requireOutcome(t *testing.T, p *Plugin, name, phase, kind, reason string, want float64) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(p.outcomes)
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != "hami_scheduler_"+name+"_total" {
+			continue
+		}
+		for _, m := range f.Metric {
+			labels := map[string]string{}
+			for _, l := range m.Label {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["phase"] == phase && labels["device_type"] == kind && labels["failure_reason"] == reason {
+				require.InDelta(t, want, m.GetCounter().GetValue(), 0)
+				return
+			}
+		}
+	}
+	t.Fatalf("missing %s for %s/%s/%s", name, phase, kind, reason)
+}
+
+func TestAllocateMetricsByProfile(t *testing.T) {
+	p, _, pod, _, _ := prepareBinding(t)
+	p.allocate.Profile = "hami"
+	pod = pod.DeepCopy()
+	pod.Spec.SchedulerName = "hami"
+	pod.Spec.NodeName = "a"
+	pod.Status.Phase = corev1.PodPending
+	pod.Annotations = map[string]string{util.DeviceBindPhase: util.DeviceBindAllocating, util.BindTimeAnnotations: "100"}
+	other := pod.DeepCopy()
+	other.Name, other.UID, other.Spec.SchedulerName = "other", "other", "other"
+	index := toolscache.NewIndexer(toolscache.MetaNamespaceKeyFunc, toolscache.Indexers{})
+	require.NoError(t, index.Add(pod))
+	require.NoError(t, index.Add(other))
+	lister := corelisters.NewPodLister(index)
+	kind := func(*corev1.Pod) string { return vendor }
+	for range 2 {
+		p.allocate.ObserveTimeouts(lister, p.outcomes, kind, time.Unix(3600, 0))
+	}
+	requireOutcome(t, p, "allocation_failures", "allocate", vendor, "timeout", 1)
+	// Only the new bind should count. Ignore a late result for the timeout
+	// and a result from another scheduler profile.
+	retry := pod.DeepCopy()
+	retry.Annotations[util.BindTimeAnnotations] = "3600"
+	for _, old := range []*corev1.Pod{pod, other, retry} {
+		failed := old.DeepCopy()
+		failed.Annotations[util.DeviceBindPhase] = util.DeviceBindFailed
+		p.allocate.ObserveResult(old, failed, p.outcomes, kind)
+	}
+	requireOutcome(t, p, "allocation_failures", "allocate", vendor, "device_plugin", 1)
 }

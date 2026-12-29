@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -47,6 +50,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
+	"github.com/Project-HAMi/HAMi/pkg/metrics"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/plugins/devicescheduling"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -178,11 +182,13 @@ func runBinding(t *testing.T, gang, preempt bool) {
 		return true, nil, err
 	})
 	factory := scheduler.NewInformerFactory(cs, 0, nil)
+	var active *devicescheduling.Plugin
 	reg := frameworkruntime.Registry{devicescheduling.Name: func(c context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
 		p, err := devicescheduling.NewWithHandle(c, h, groupVictims)
 		if err != nil {
 			return nil, err
 		}
+		active = p
 		p.EnablePreemption(preempt)
 		return p, nil
 	}}
@@ -198,6 +204,9 @@ func runBinding(t *testing.T, gang, preempt bool) {
 	recorder := events.NewFakeRecorder(20)
 	sched, err := scheduler.New(ctx, cs, factory, nil, func(string) events.EventRecorderLogger { return recorder }, scheduler.WithProfiles(profile), scheduler.WithFrameworkOutOfTreeRegistry(reg))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := observeProfile(sched, schedulerName, active.GetAllocationMetrics(), preempt); err != nil {
 		t.Fatal(err)
 	}
 	factory.Start(ctx.Done())
@@ -233,6 +242,68 @@ func runBinding(t *testing.T, gang, preempt bool) {
 			}
 		}
 	}
+	// Complete device delivery after the fake binding subresource returns.
+	for name, target := range expected {
+		pods := cs.CoreV1().Pods("default")
+		current, err := pods.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Spec.NodeName = target
+		current.Annotations[util.DeviceBindPhase] = util.DeviceBindSuccess
+		if _, err := pods.Update(ctx, current, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regMetrics := active.Registry(false)
+	counts := map[string]float64{}
+	err = wait.PollUntilContextTimeout(ctx, 20*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
+		families, err := regMetrics.Gather()
+		if err != nil {
+			return false, err
+		}
+		clear(counts)
+		for _, family := range families {
+			if !strings.HasPrefix(family.GetName(), "hami_scheduler_") {
+				continue
+			}
+			for _, m := range family.Metric {
+				labels := map[string]string{}
+				for _, label := range m.Label {
+					labels[label.GetName()] = label.GetValue()
+				}
+				if labels["device_type"] != nvidia.NvidiaGPUDevice {
+					continue
+				}
+				key := family.GetName() + "/" + labels["phase"]
+				counts[key] += m.GetCounter().GetValue() + float64(m.GetHistogram().GetSampleCount())
+			}
+		}
+		return counts["hami_scheduler_allocations_total/allocate"] >= float64(len(expected)), nil
+	})
+	if err != nil {
+		t.Fatalf("waiting for allocation metrics: %v %v", err, counts)
+	}
+	want := float64(len(expected))
+	preemptions := float64(0)
+	if preempt {
+		preemptions = 1
+	}
+	for key, value := range map[string]float64{
+		"hami_scheduler_allocations_total/allocate":        want,
+		"hami_scheduler_allocations_total/bind":            want,
+		"hami_scheduler_allocations_total/filter":          want,
+		"hami_scheduler_allocation_duration_seconds/":      want,
+		"hami_scheduler_preemptions_total/preempt":         preemptions,
+		"hami_scheduler_preemption_failures_total/preempt": 0,
+		"hami_scheduler_preemption_duration_seconds/":      preemptions,
+		"hami_scheduler_allocation_failures_total/filter":  preemptions * want,
+	} {
+		if counts[key] != value {
+			t.Errorf("%s got %v want %v", key, counts[key], value)
+		}
+	}
+
 }
 
 func TestChartProfile(t *testing.T) {
@@ -272,4 +343,33 @@ func TestChartProfile(t *testing.T) {
 		}
 	}
 	t.Fatal("unexpected NodeResourcesFit configuration")
+}
+
+func TestPreemptionFailures(t *testing.T) {
+	observer := &observedProfile{outcomes: metrics.NewSchedulerOutcomeMetrics()}
+	observer.observePreemption("unknown", time.Second, fwk.NewStatus(fwk.Error))
+	observer.observePreemption("gpu", time.Second, fwk.NewStatus(fwk.Unschedulable))
+	observer.observePreemption("gpu", time.Second, fwk.NewStatus(fwk.Error))
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(observer.outcomes)
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "hami_scheduler_preemption_failures_total" {
+			continue
+		}
+		for _, m := range f.Metric {
+			for _, label := range m.Label {
+				if label.GetName() == "failure_reason" {
+					failures[label.GetValue()] += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if failures["internal"] != 1 || failures["no_fit"] != 1 {
+		t.Fatalf("unexpected preemption failures: %v", failures)
+	}
 }

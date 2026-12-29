@@ -27,7 +27,9 @@ import (
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 
+	"github.com/Project-HAMi/HAMi/pkg/metrics"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 )
 
 // Each placement has independent tentative allocations. PodGroup fallback
@@ -106,12 +108,18 @@ func (p *Plugin) Reserve(ctx context.Context, state fwk.CycleState, pod *corev1.
 		shared.Write(trialKey, next)
 		return nil
 	}
+	// A real Reserve means the scheduler selected a feasible node. Trial
+	// reservations (including victim reprieval) must not increase this count.
+	kind := monitoring.RequestType(r.requests)
 	if err := p.allocations.Reserve(record, c.inventory, c.used, c.held); err != nil {
 		if errors.Is(err, cache.ErrConflict) {
+			p.outcomes.ObserveAllocationFailure("filter", kind, metrics.FailureReasonNoFit)
 			return fwk.NewStatus(fwk.Unschedulable, err.Error())
 		}
+		p.outcomes.ObserveAllocationFailure("filter", kind, metrics.FailureReasonInternal)
 		return fwk.AsStatus(err)
 	}
+	p.outcomes.ObserveAllocation("filter", kind)
 	return fwk.AsStatus(prepare(state, record, c.before.Node))
 }
 

@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
@@ -39,6 +40,7 @@ func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims) (*Pl
 	}
 	p := newPlugin(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h, victims)
 	p.recorder = h.EventRecorder()
+	p.allocate.Profile = h.ProfileName()
 	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
 		return nil, err
 	}
@@ -49,6 +51,11 @@ func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims) (*Pl
 	}
 	p.recoverInitial(h.ProfileName())
 	p.startRemoteGPU(h.SharedInformerFactory().Core().V1().Pods().Informer().HasSynced)
+	go wait.UntilWithContext(ctx, func(context.Context) {
+		if p.Ready() {
+			p.allocate.ObserveTimeouts(p.pods, p.outcomes, p.allocationType, time.Now())
+		}
+	}, 15*time.Second)
 	return p, nil
 }
 
@@ -79,6 +86,8 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 			klog.ErrorS(err, "Cannot reconstruct device allocation", "pod", klog.KObj(pod), "node", pod.Spec.NodeName)
 		}
 	}
+	// One informer registration processes its notifications sequentially.
+	initialized := make(map[string]bool)
 	onNode := func(obj any) {
 		node, ok := obj.(*corev1.Node)
 		if !ok {
@@ -101,6 +110,10 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 			healthy, _ := backend.CheckHealth(vendor, node.DeepCopy())
 			if !healthy {
 				continue
+			}
+			if !initialized[vendor] {
+				p.outcomes.InitDeviceType(vendor)
+				initialized[vendor] = true
 			}
 			for _, d := range ds {
 				info.Devices[vendor] = append(info.Devices[vendor], *d)
@@ -129,6 +142,9 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 		AddFunc: onPod, UpdateFunc: func(old, obj any) {
 			previous, ok := old.(*corev1.Pod)
 			current, valid := obj.(*corev1.Pod)
+			if ok && valid {
+				p.allocate.ObserveResult(previous, current, p.outcomes, p.allocationType)
+			}
 			if ok && valid && previous.UID != current.UID {
 				if config.GPUReservations {
 					p.deletedOwners.Add(previous.UID, time.Now())
@@ -139,6 +155,7 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 		},
 		DeleteFunc: func(obj any) {
 			if pod := deleted[corev1.Pod](obj); pod != nil {
+				p.allocate.Clear(pod)
 				if config.GPUReservations {
 					p.deletedOwners.Add(pod.UID, time.Now())
 				}

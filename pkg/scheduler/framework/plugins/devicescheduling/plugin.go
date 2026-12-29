@@ -28,6 +28,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi/pkg/metrics"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/reservation"
 )
 
@@ -44,6 +45,7 @@ var (
 )
 
 type Plugin struct {
+	allocate      monitoring.AllocateTracker
 	groupVictims  GroupVictims
 	recovery      recovery
 	deletedOwners reservation.DeletedOwners

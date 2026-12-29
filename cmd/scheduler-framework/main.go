@@ -36,6 +36,7 @@ import (
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/cmd/kube-scheduler/app"
 	"k8s.io/kubernetes/pkg/features"
+	"k8s.io/kubernetes/pkg/scheduler"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/ascend"
@@ -54,9 +55,9 @@ func main() {
 	var path string
 	var http endpoints
 	var preemption bool
-	var initialized bool
+	var active *devicescheduling.Plugin
 	factory := func(ctx context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
-		if initialized {
+		if active != nil {
 			return nil, fmt.Errorf("HAMi device scheduling requires a single owning profile")
 		}
 		if config.SchedulerName != h.ProfileName() {
@@ -86,11 +87,12 @@ func main() {
 		if config.TopologyMode != util.TopologyModeHard && config.TopologyMode != util.TopologyModeSoft {
 			return nil, fmt.Errorf("invalid topology mode %q", config.TopologyMode)
 		}
-		initialized = true
+
 		plugin, err := devicescheduling.NewWithHandle(ctx, h, groupVictims)
 		if err != nil {
 			return nil, err
 		}
+		active = plugin
 		plugin.EnablePreemption(preemption)
 		if err := http.start(ctx, plugin); err != nil {
 			return nil, err
@@ -104,8 +106,12 @@ func main() {
 		}, 2*time.Second)
 		return plugin, nil
 	}
-	command := app.NewSchedulerCommand(app.WithPlugin(devicescheduling.Name, factory))
-	command.Use = "scheduler-framework"
+	command := schedulerCommand(app.WithPlugin(devicescheduling.Name, factory), func(sched *scheduler.Scheduler) error {
+		if active == nil {
+			return fmt.Errorf("scheduler profile must enable %s", devicescheduling.Name)
+		}
+		return observeProfile(sched, config.SchedulerName, active.GetAllocationMetrics(), preemption)
+	})
 	flags := pflag.NewFlagSet("HAMi", pflag.ContinueOnError)
 	vendorFlags := flag.NewFlagSet("vendors", flag.ContinueOnError)
 	ascend.ParseConfig(vendorFlags)

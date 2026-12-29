@@ -60,6 +60,7 @@ type delivery struct {
 	remote         *remotegpu.RemoteGPUDevices
 	started        bool
 	patchAttempted bool
+	failure        metrics.SchedulerFailureReason
 	finish         sync.Once
 }
 
@@ -161,18 +162,22 @@ func (p *Plugin) PreBind(ctx context.Context, state fwk.CycleState, pod *corev1.
 		return fwk.AsStatus(err)
 	}
 	r := d.record
+	d.failure = metrics.FailureReasonIdentity
 	if p.allocations.Lookup(pod.UID) != r || r.Info.NodeID != node || r.Bound {
 		return fwk.NewStatus(fwk.Error, "reservation ownership changed before PreBind")
 	}
 	ctx, span := startSpan(ctx, pod, "prebind", false)
 	defer span.End()
+	d.failure = metrics.FailureReasonLock
 	if err := p.acquire(ctx, d); err != nil {
 		return fwk.AsStatus(err)
 	}
+	d.failure = metrics.FailureReasonLookup
 	current, err := p.client.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
 	if err != nil {
 		return fwk.AsStatus(err)
 	}
+	d.failure = metrics.FailureReasonIdentity
 	if current.UID != pod.UID || current.DeletionTimestamp != nil || current.Spec.NodeName != "" || current.Spec.SchedulerName != pod.Spec.SchedulerName {
 		return fwk.NewStatus(fwk.Error, "pod identity or scheduling target changed")
 	}
@@ -216,6 +221,7 @@ func (p *Plugin) PreBind(ctx context.Context, state fwk.CycleState, pod *corev1.
 	if p.allocations.Lookup(pod.UID) != r {
 		return fwk.NewStatus(fwk.Error, "device reservation changed during PreBind")
 	}
+	d.failure = metrics.FailureReasonAnnotationPatch
 	d.patchAttempted = true
 	updated, err := p.patch(ctx, current, changes, label)
 	if err != nil {
@@ -226,6 +232,7 @@ func (p *Plugin) PreBind(ctx context.Context, state fwk.CycleState, pod *corev1.
 			return fwk.NewStatus(fwk.Error, "device annotation changed during admission: "+k)
 		}
 	}
+	d.failure = metrics.FailureReasonBind
 	if d.remote != nil {
 		d.started = true
 		if err := d.remote.StartServer(ctx, updated); err != nil {
@@ -277,7 +284,7 @@ func (p *Plugin) reconcile(ctx context.Context, d *delivery) error {
 		return err
 	}
 	if p.allocations.Unreserve(info.UID, info.NodeID, r.Attempt) {
-		p.outcomes.ObserveBindRollback("bind", d.vendor(), metrics.FailureReasonBind)
+		p.outcomes.ObserveBindRollback("bind", d.vendor(), d.failure)
 		if p.recorder != nil {
 			p.recorder.Eventf(info.Pod, nil, corev1.EventTypeWarning, "DeviceRollback", "Unreserve", "Released %s devices on %s", d.vendor(), info.NodeID)
 		}
@@ -287,6 +294,10 @@ func (p *Plugin) reconcile(ctx context.Context, d *delivery) error {
 
 func (p *Plugin) rollback(d *delivery) {
 	d.finish.Do(func() {
+		if d.failure == "" {
+			d.failure = metrics.FailureReasonBind
+		}
+		p.outcomes.ObserveAllocationFailure("bind", d.vendor(), d.failure)
 		if err := p.reconcile(p.ctx, d); err != nil {
 			klog.ErrorS(err, "Device rollback pending", "pod", klog.KObj(d.record.Info.Pod))
 			p.allocations.MarkUncertain(d.record)

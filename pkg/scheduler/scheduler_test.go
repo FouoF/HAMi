@@ -54,6 +54,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device/tecorigin"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	"github.com/Project-HAMi/HAMi/pkg/util/client"
 	"github.com/Project-HAMi/HAMi/pkg/util/leaderelection"
@@ -3071,7 +3072,7 @@ func Test_allocationDuration(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: test.annotations}}
-			got, ok := allocationDuration(pod, now)
+			got, ok := monitoring.AllocationDuration(pod, now)
 			require.Equal(t, test.wantOK, ok)
 			require.InDelta(t, test.want, got, 1e-9)
 		})
@@ -3322,11 +3323,21 @@ func Test_markAllocateTimeout_ReadsCurrentPod(t *testing.T) {
 				require.NoError(t, informerFactory.Core().V1().Pods().Informer().GetIndexer().Add(test.cached))
 			}
 
-			require.Equal(t, test.want, s.markAllocateTimeout(listed))
-			_, marked := s.timedOutPods[listed.UID]
+			require.Equal(t, test.want, s.allocate.MarkTimeout(s.podLister, listed))
+			marked := s.allocate.Clear(listed)
 			require.Equal(t, test.want, marked)
 		})
 	}
+}
+
+func simulateAllocateTimeout(t *testing.T, s *Scheduler, pod *corev1.Pod) {
+	t.Helper()
+	pending := pod.DeepCopy()
+	pending.Spec.NodeName = "node1"
+	pending.Status.Phase = corev1.PodPending
+	informer := informers.NewSharedInformerFactory(fake.NewClientset(), 0).Core().V1().Pods()
+	require.NoError(t, informer.Informer().GetIndexer().Add(pending))
+	require.True(t, s.allocate.MarkTimeout(informer.Lister(), pending))
 }
 
 func Test_onUpdatePod_SkipsResultAfterTimeout(t *testing.T) {
@@ -3363,7 +3374,7 @@ hami_scheduler_allocations_total{device_type="NVIDIA",failure_reason="none",phas
 					util.BindTimeAnnotations: timedOutBind,
 				},
 			}}
-			s.timedOutPods = map[types.UID]string{timedOut.UID: timedOutBind}
+			simulateAllocateTimeout(t, s, timedOut)
 			oldPod := timedOut.DeepCopy()
 			oldPod.Annotations[util.BindTimeAnnotations] = test.bindTime
 			s.podManager.AddPod(oldPod, "node1", device.PodDevices{
@@ -3380,7 +3391,7 @@ hami_scheduler_allocations_total{device_type="NVIDIA",failure_reason="none",phas
 			require.NoError(t, promtestutil.CollectAndCompare(s.GetAllocationMetrics(), strings.NewReader(withInitialAllocationFailures(test.want)),
 				"hami_scheduler_allocations_total", "hami_scheduler_allocation_failures_total"))
 			require.Equal(t, test.wantDuration, promtestutil.CollectAndCount(s.GetAllocationMetrics(), "hami_scheduler_allocation_duration_seconds"))
-			require.Empty(t, s.timedOutPods)
+			require.False(t, s.allocate.Clear(timedOut))
 		})
 	}
 }
@@ -3406,11 +3417,11 @@ func Test_onDelPod_ClearsAllocateTimeout(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			s := NewScheduler()
-			s.timedOutPods = map[types.UID]string{timedOut.UID: "1716199327"}
+			simulateAllocateTimeout(t, s, timedOut)
 
 			s.onDelPod(test.obj)
 
-			require.Empty(t, s.timedOutPods)
+			require.False(t, s.allocate.Clear(timedOut))
 		})
 	}
 }

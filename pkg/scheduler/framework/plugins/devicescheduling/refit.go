@@ -30,6 +30,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/metrics"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/refit"
@@ -48,21 +49,25 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 	if err := refit.Validate(req); err != nil {
 		return fail(err)
 	}
-	pod, err := p.client.CoreV1().Pods(req.PodNamespace).Get(ctx, req.PodName, metav1.GetOptions{})
-	if err != nil {
+	refuse := func(reason metrics.SchedulerFailureReason, err error) device.NumaRefitResponse {
+		p.outcomes.ObserveAllocationFailure("refit", req.DeviceType, reason)
 		return fail(err)
 	}
+	pod, err := p.client.CoreV1().Pods(req.PodNamespace).Get(ctx, req.PodName, metav1.GetOptions{})
+	if err != nil {
+		return refuse(metrics.FailureReasonLookup, err)
+	}
 	if p.recovery.blocked(req.NodeName, pod) {
-		return fail(fmt.Errorf("recovering device delivery on %s", req.NodeName))
+		return refuse(metrics.FailureReasonConflict, fmt.Errorf("recovering device delivery on %s", req.NodeName))
 	}
 	layout, err := cache.DecodeBound(pod)
 	if err != nil {
-		return fail(err)
+		return refuse(metrics.FailureReasonInternal, err)
 	}
 	v := p.allocations.View(req.NodeName)
 	old := v.Records[pod.UID]
 	if string(pod.UID) != req.PodUID || pod.Spec.NodeName != req.NodeName || pod.DeletionTimestamp != nil || layout == nil || old == nil || !old.Bound || old.Attempt != layout.Attempt || !reflect.DeepEqual(old.Info.RawDevices, layout.Info.RawDevices) {
-		return fail(fmt.Errorf("pod %s has no matching bound allocation on %s", req.PodUID, req.NodeName))
+		return refuse(metrics.FailureReasonIdentity, fmt.Errorf("pod %s has no matching bound allocation on %s", req.PodUID, req.NodeName))
 	}
 	held := cache.Held(v.Reservations, pod, v.Records, nil)
 	quota := p.allocations.Quota().TrialUsage()
@@ -95,7 +100,7 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 		return usage, nil
 	})
 	if plan.Err != nil {
-		return fail(plan.Err)
+		return refuse(plan.Reason, plan.Err)
 	}
 	success := device.NumaRefitResponse{Succeeded: true, ContainerDevices: device.EncodeContainerDevices(plan.After)}
 	if plan.Annotations == nil {
@@ -105,10 +110,10 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 	maps.Copy(proposed.Annotations, plan.Annotations)
 	next, err := cache.DecodeBound(proposed)
 	if err != nil {
-		return fail(err)
+		return refuse(metrics.FailureReasonInternal, err)
 	}
 	if err := p.allocations.BeginRefit(v, next, held); err != nil {
-		return fail(err)
+		return refuse(metrics.FailureReasonConflict, err)
 	}
 	updated, err := p.patchMetadata(ctx, pod, map[string]any{"annotations": plan.Annotations})
 	if err != nil {
@@ -117,11 +122,15 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 		} else {
 			go p.resolveRefit(pod, next)
 		}
-		return fail(err)
+		patchReason := metrics.FailureReasonAnnotationPatch
+		if apierrors.IsConflict(err) {
+			patchReason = metrics.FailureReasonConflict
+		}
+		return refuse(patchReason, err)
 	}
 	if updated.UID != pod.UID || !matchesLayout(updated, next) {
 		go p.resolveRefit(pod, next)
-		return fail(fmt.Errorf("patched allocation differs from NUMA plan for %s", pod.UID))
+		return refuse(metrics.FailureReasonAnnotationPatch, fmt.Errorf("patched allocation differs from NUMA plan for %s", pod.UID))
 	}
 	p.allocations.FinishRefit(next, true)
 	p.outcomes.ObserveAllocation("refit", req.DeviceType)

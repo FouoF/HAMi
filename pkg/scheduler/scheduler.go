@@ -60,6 +60,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/admission"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/allocator"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/policy"
 	"github.com/Project-HAMi/HAMi/pkg/tracing"
 	"github.com/Project-HAMi/HAMi/pkg/util"
@@ -177,10 +178,7 @@ type Scheduler struct {
 	// again; zero means releasedAllocationRetryInitial.
 	allocationCleanupBackoff time.Duration
 
-	// timedOutPods keeps the bind-time of each pod counted as an allocate
-	// timeout, so a bind is counted once. Guarded by timeoutLock.
-	timeoutLock  sync.Mutex
-	timedOutPods map[k8stypes.UID]string
+	allocate monitoring.AllocateTracker
 
 	// filterFailures keeps, for each pending pod, the last failed Filter
 	// recorded as a span, so the same failure again is counted instead of
@@ -259,8 +257,6 @@ func (s *Scheduler) GetAllocationMetrics() *metrics.SchedulerOutcomeMetrics {
 	return s.allocationMetrics
 }
 
-// deviceTypeForRequests returns the single requested device type, or a bounded
-// fallback when the request contains zero or multiple device types.
 func requestsDevice(requests device.PodDeviceRequests, deviceType string) bool {
 	for _, container := range requests {
 		if _, ok := container[deviceType]; ok {
@@ -271,45 +267,10 @@ func requestsDevice(requests device.PodDeviceRequests, deviceType string) bool {
 }
 
 func deviceTypeForRequests(requests device.PodDeviceRequests) string {
-	types := make(map[string]struct{})
-	for _, container := range requests {
-		for deviceType := range container {
-			types[deviceType] = struct{}{}
-		}
-	}
-	if len(types) == 0 {
-		return "unknown"
-	}
-	if len(types) > 1 {
-		return "mixed"
-	}
-	for deviceType := range types {
-		return deviceType
-	}
-	return "unknown"
+	return monitoring.RequestType(requests)
 }
-
-// deviceTypeForPodDevices returns the single allocated device type, or a
-// bounded fallback when the allocation contains zero or multiple types.
-// Types with only empty rows are Filter padding and are skipped.
 func deviceTypeForPodDevices(devices device.PodDevices) string {
-	types := make(map[string]struct{})
-	for deviceType, rows := range devices {
-		if !slices.ContainsFunc(rows, func(row device.ContainerDevices) bool { return len(row) > 0 }) {
-			continue
-		}
-		types[deviceType] = struct{}{}
-	}
-	if len(types) == 0 {
-		return "unknown"
-	}
-	if len(types) > 1 {
-		return "mixed"
-	}
-	for deviceType := range types {
-		return deviceType
-	}
-	return "unknown"
+	return monitoring.AllocationType(devices)
 }
 
 // podAllocationType returns the device type recorded for a cached pod.
@@ -417,7 +378,7 @@ func (s *Scheduler) onUpdatePod(oldObj, newObj any) {
 	oldPod, _ := oldObj.(*corev1.Pod)
 	// A relist can report a delete and same-name recreation as one update.
 	if oldPod != nil && oldPod.UID != newPod.UID {
-		s.clearAllocateTimeout(oldPod)
+		s.allocate.Clear(oldPod)
 		s.clearFilterFailure(oldPod)
 		s.forgetReleasedReservation(oldPod.UID)
 
@@ -450,8 +411,8 @@ func (s *Scheduler) onUpdatePod(oldObj, newObj any) {
 		s.reconcileTopologyGangLease(removed)
 		return
 	}
-	if oldPod != nil {
-		s.observeAllocateResult(oldPod, newPod)
+	if oldPod != nil && s.IsLeader() {
+		s.allocate.ObserveResult(oldPod, newPod, s.GetAllocationMetrics(), s.podAllocationType)
 	}
 
 	klog.V(5).InfoS("Pod updated", "pod", klog.KObj(newPod))
@@ -666,114 +627,9 @@ func (s *Scheduler) syncAllocationLocked(oldObj any, newPod *corev1.Pod) {
 	}
 }
 
-// observeAllocateResult counts the device plugin result once, when bind-phase leaves allocating.
-func (s *Scheduler) observeAllocateResult(oldPod, newPod *corev1.Pod) {
-	if oldPod.UID != newPod.UID {
-		s.clearAllocateTimeout(oldPod)
-		return
-	}
-	if oldPod.Annotations[util.DeviceBindPhase] != util.DeviceBindAllocating ||
-		newPod.Annotations[util.DeviceBindPhase] == util.DeviceBindAllocating {
-		return
-	}
-	if !s.leaderManager.IsLeader() {
-		return
-	}
-	if s.clearAllocateTimeout(newPod) {
-		klog.InfoS("Allocate result after timeout was not counted", "pod", klog.KObj(newPod), "bindPhase", newPod.Annotations[util.DeviceBindPhase])
-		return
-	}
-	switch newPod.Annotations[util.DeviceBindPhase] {
-	case util.DeviceBindSuccess:
-		deviceType := s.podAllocationType(newPod)
-		s.GetAllocationMetrics().ObserveAllocation("allocate", deviceType)
-		if d, ok := allocationDuration(newPod, time.Now()); ok {
-			s.GetAllocationMetrics().ObserveAllocationDuration(deviceType, d)
-		}
-	case util.DeviceBindFailed:
-		s.GetAllocationMetrics().ObserveAllocationFailure("allocate", s.podAllocationType(newPod), metrics.FailureReasonDevicePlugin)
-	}
-}
-
-// allocationDuration returns the seconds from the pod's bind-time to now.
-// It reports false when bind-time is missing, malformed, or in the future.
-func allocationDuration(pod *corev1.Pod, now time.Time) (float64, bool) {
-	bindTime, err := strconv.ParseInt(pod.Annotations[util.BindTimeAnnotations], 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	d := now.Sub(time.Unix(bindTime, 0)).Seconds()
-	if d < 0 {
-		return 0, false
-	}
-	return d, true
-}
-
-// waitingForAllocate reports whether the pod is bound to a node and still
-// waits for the device plugin.
-func waitingForAllocate(pod *corev1.Pod) bool {
-	return pod.Status.Phase == corev1.PodPending &&
-		pod.Spec.NodeName != "" &&
-		pod.Status.StartTime == nil &&
-		pod.Annotations[util.DeviceBindPhase] == util.DeviceBindAllocating
-}
-
-// markAllocateTimeout records the pod's current bind as timed out. It reports
-// false when this bind was already counted or no longer waits for the device plugin.
-func (s *Scheduler) markAllocateTimeout(pod *corev1.Pod) bool {
-	bindTime := pod.Annotations[util.BindTimeAnnotations]
-	s.timeoutLock.Lock()
-	defer s.timeoutLock.Unlock()
-	if s.timedOutPods[pod.UID] == bindTime {
-		return false
-	}
-	cur, err := s.podLister.Pods(pod.Namespace).Get(pod.Name)
-	if err != nil || cur.UID != pod.UID || !waitingForAllocate(cur) ||
-		cur.Annotations[util.BindTimeAnnotations] != bindTime {
-		return false
-	}
-	if s.timedOutPods == nil {
-		s.timedOutPods = make(map[k8stypes.UID]string)
-	}
-	s.timedOutPods[pod.UID] = bindTime
-	return true
-}
-
-// clearAllocateTimeout forgets the pod's timed-out bind. It reports true when
-// the pod's current bind was already counted as a timeout.
-func (s *Scheduler) clearAllocateTimeout(pod *corev1.Pod) bool {
-	s.timeoutLock.Lock()
-	defer s.timeoutLock.Unlock()
-	bindTime, ok := s.timedOutPods[pod.UID]
-	if !ok {
-		return false
-	}
-	delete(s.timedOutPods, pod.UID)
-	return bindTime == pod.Annotations[util.BindTimeAnnotations]
-}
-
-// observeAllocateTimeouts counts pods that wait for the device plugin longer
-// than the node lock timeout. Each bind is counted once.
 func (s *Scheduler) observeAllocateTimeouts(now time.Time) {
-	if !s.leaderManager.IsLeader() {
-		return
-	}
-	pods, err := s.podLister.List(labels.NewSelector())
-	if err != nil {
-		klog.ErrorS(err, "Failed to list pods for allocate timeouts")
-		return
-	}
-	for _, pod := range pods {
-		if !waitingForAllocate(pod) {
-			continue
-		}
-		d, ok := allocationDuration(pod, now)
-		if !ok || d <= nodelockutil.NodeLockTimeout.Seconds() {
-			continue
-		}
-		if s.markAllocateTimeout(pod) {
-			s.GetAllocationMetrics().ObserveAllocationFailure("allocate", s.podAllocationType(pod), metrics.FailureReasonTimeout)
-		}
+	if s.leaderManager.IsLeader() {
+		s.allocate.ObserveTimeouts(s.podLister, s.GetAllocationMetrics(), s.podAllocationType, now)
 	}
 }
 
@@ -799,7 +655,7 @@ func (s *Scheduler) onDelPod(obj any) {
 
 	// Delete notifications can contain incomplete Pod objects. The cached
 	// allocation, keyed by the immutable UID, is the cleanup source of truth.
-	s.clearAllocateTimeout(pod)
+	s.allocate.Clear(pod)
 	s.clearFilterFailure(pod)
 	// The flag, not the lister: pod events start before the reservation
 	// informer, and a deletion in between must not be lost.

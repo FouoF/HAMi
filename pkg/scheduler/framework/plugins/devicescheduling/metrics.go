@@ -83,6 +83,13 @@ func (p *Plugin) Registry(legacy bool) *prometheus.Registry {
 	return reg
 }
 
+func (p *Plugin) allocationType(pod *corev1.Pod) string {
+	if record := p.allocations.Lookup(pod.UID); record != nil {
+		return monitoring.AllocationType(record.Info.Devices)
+	}
+	return "unknown"
+}
+
 func (d *delivery) vendor() string {
 	if len(d.vendors) == 1 {
 		return d.vendors[0]
@@ -101,8 +108,5 @@ func (p *Plugin) acquire(ctx context.Context, d *delivery) error {
 	start := time.Now()
 	err := d.lock(ctx)
 	p.waitTime.Observe(time.Since(start).Seconds())
-	if err != nil {
-		p.outcomes.ObserveAllocationFailure("bind", d.vendor(), metrics.FailureReasonLock)
-	}
 	return err
 }
