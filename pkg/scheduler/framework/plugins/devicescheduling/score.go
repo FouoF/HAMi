@@ -36,7 +36,7 @@ func (*Plugin) Score(_ context.Context, state fwk.CycleState, _ *corev1.Pod, nod
 		return 0, nil
 	}
 	name := node.Node().Name
-	c, err := readState[*candidate](state, candidateKey(name))
+	c, err := r.candidate(name)
 	if err != nil {
 		return 0, fwk.AsStatus(err)
 	}

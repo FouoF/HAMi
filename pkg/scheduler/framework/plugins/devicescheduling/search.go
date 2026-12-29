@@ -126,6 +126,10 @@ func (s *jointSearch) replay(assigned map[string][]int) *jointPlan {
 }
 
 func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement) (*fwk.GeneratePlacementsResult, *fwk.Status) {
+	removed, err := p.groupVictims(state, parent.Nodes)
+	if err != nil {
+		return nil, fwk.AsStatus(err)
+	}
 	pods := group.GetAllUnscheduledPods()
 	if !slices.ContainsFunc(pods, needsPlacement) {
 		return &fwk.GeneratePlacementsResult{Placements: []*fwk.Placement{parent}}, nil
@@ -140,6 +144,7 @@ func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycle
 		if st != nil {
 			return nil, st
 		}
+		r.removed = removed
 		search.requests = append(search.requests, r)
 	}
 	result := new(fwk.GeneratePlacementsResult)

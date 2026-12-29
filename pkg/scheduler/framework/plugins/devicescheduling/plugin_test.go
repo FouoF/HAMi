@@ -37,6 +37,7 @@ type cycle struct {
 	fwk.CycleState
 	mu        sync.Mutex
 	values    map[fwk.StateKey]fwk.StateData
+	group     fwk.PodGroupCycleState
 	placement fwk.PlacementCycleState
 }
 
@@ -68,7 +69,7 @@ func (c *cycle) Delete(k fwk.StateKey) {
 func (c *cycle) Clone() fwk.CycleState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := &cycle{placement: c.placement}
+	out := &cycle{placement: c.placement, group: c.group}
 	for k, v := range c.values {
 		out.Write(k, v.Clone())
 	}
@@ -95,6 +96,7 @@ func (m member) GetPod() *corev1.Pod { return m.pod }
 
 const vendor = "testgpu"
 
+func (c *cycle) GetPodGroupCycleState() fwk.PodGroupCycleState   { return c.group }
 func (c *cycle) IsPodGroupSchedulingCycle() bool                 { return c.placement != nil }
 func (c *cycle) GetPlacementCycleState() fwk.PlacementCycleState { return c.placement }
 
@@ -143,7 +145,8 @@ func setup(t *testing.T) (*Plugin, *backend, *corev1.Pod) {
 	for _, name := range []string{"a", "b"} {
 		store.SetInventory(inventory(name))
 	}
-	plugin := New(t.Context(), nil, store, nil)
+	noVictims := func(fwk.PodGroupCycleState, []fwk.NodeInfo) (map[k8stypes.UID]*corev1.Pod, error) { return nil, nil }
+	plugin := newPlugin(t.Context(), nil, store, nil, noVictims)
 	plugin.EnablePreemption(true)
 	return plugin, b, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "task"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gpu"}}}}
 }
@@ -154,6 +157,14 @@ func addResident(t *testing.T, p *Plugin, existing *corev1.Pod) {
 	record := cache.NewRecord(existing, node, string(existing.UID), device.PodDevices{vendor: {{{Type: vendor, UUID: node + "-0"}}}})
 	require.NoError(t, p.allocations.Reserve(record, view.Inventory, view.Records, nil))
 	t.Cleanup(func() { p.allocations.Delete(existing.UID) })
+}
+
+func testCandidate(state fwk.CycleState, node string) (*candidate, error) {
+	r, err := readState[*request](state, requestKey)
+	if err != nil {
+		return nil, err
+	}
+	return r.candidate(node)
 }
 
 func TestFilterUsesTrialMembership(t *testing.T) {
@@ -173,17 +184,19 @@ func TestFilterUsesTrialMembership(t *testing.T) {
 	trial := state.Clone()
 	reduced := n
 	reduced.pods = n.pods[:1]
+	require.Nil(t, p.RemovePod(ctx, trial, pod, n.pods[1], reduced))
 	require.Nil(t, p.Filter(ctx, trial, pod, reduced))
-	c, err := readState[*candidate](trial, candidateKey("a"))
+	c, err := testCandidate(trial, "a")
 	require.NoError(t, err)
 	require.Equal(t, "a-0", c.devices[vendor][0][0].UUID)
 	require.EqualValues(t, 1, c.before.Devices.DeviceLists[0].Device.Used)
 	require.Zero(t, b.scores.Load())
-	_, err = state.Read(candidateKey("a"))
+	_, err = testCandidate(state, "a")
 	require.Error(t, err)
 	retry := trial.Clone()
+	require.Nil(t, p.AddPod(ctx, retry, pod, n.pods[1], n))
 	require.Equal(t, fwk.Unschedulable, p.Filter(ctx, retry, pod, n).Code())
-	_, err = retry.Read(candidateKey("a"))
+	_, err = testCandidate(retry, "a")
 	require.Error(t, err)
 	_, st := p.Score(ctx, trial, pod, reduced)
 	require.Nil(t, st)
@@ -285,7 +298,7 @@ func TestGroupReserveAndCommit(t *testing.T) {
 	_, st = p.PreFilter(ctx, second, b, nil)
 	require.Nil(t, st)
 	require.Nil(t, p.Filter(ctx, second, b, n))
-	plan, err := readState[*candidate](second, candidateKey("a"))
+	plan, err := testCandidate(second, "a")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, plan.before.Devices.DeviceLists[0].Device.Used)
 	require.Nil(t, p.Reserve(ctx, second, b, "a"))
@@ -329,7 +342,7 @@ func TestNominationsProtectedOnBothPasses(t *testing.T) {
 			node.pods = []fwk.PodInfo{member{pod: nominee}}
 		}
 		require.Nil(t, p.Filter(ctx, trial, pod, node))
-		result, err := readState[*candidate](trial, candidateKey(n.name))
+		result, err := testCandidate(trial, n.name)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, result.before.Devices.DeviceLists[0].Device.Used)
 		require.Nil(t, p.allocations.Lookup(nominee.UID))
@@ -360,4 +373,70 @@ func TestPreemptionDisabledRetainsVictimDevices(t *testing.T) {
 		require.Nil(t, p.RemovePod(ctx, state, pod, member{pod: victim}, n))
 	}
 	require.Equal(t, fwk.UnschedulableAndUnresolvable, p.Filter(ctx, state, pod, n).Code())
+}
+
+func TestGroupPreemptionInitialVictims(t *testing.T) {
+	p, _, pod := setup(t)
+	ctx := t.Context()
+	n := testNode{name: "a"}
+	victims := map[k8stypes.UID]*corev1.Pod{}
+	for _, id := range []k8stypes.UID{"one", "two"} {
+		v := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: id}, Spec: corev1.PodSpec{NodeName: "a"}}
+		addResident(t, p, v)
+		victims[id] = v
+	}
+	p.groupVictims = func(fwk.PodGroupCycleState, []fwk.NodeInfo) (map[k8stypes.UID]*corev1.Pod, error) {
+		return victims, nil
+	}
+	shared := &placement{&cycle{}}
+	// No RemovePod callbacks precede this first pass.
+	p.EnablePreemption(false)
+	state := &cycle{placement: shared}
+	_, st := p.PreFilter(ctx, state, pod, []fwk.NodeInfo{n})
+	require.Nil(t, st)
+	require.Equal(t, fwk.UnschedulableAndUnresolvable, p.Filter(ctx, state, pod, n).Code())
+	pod.Annotations = map[string]string{util.TopologyGangSizeAnnotationKey: "1"}
+	g := group{pods: []*corev1.Pod{pod}}
+	parent := &fwk.Placement{Nodes: []fwk.NodeInfo{n}}
+	gs := groupState{scopes: map[*fwk.Placement]*placement{}}
+	plans, st := p.GeneratePlacements(ctx, gs, g, parent)
+	require.Nil(t, st)
+	require.Empty(t, plans.Placements)
+	p.EnablePreemption(true)
+	plans, st = p.GeneratePlacements(ctx, gs, g, parent)
+	require.Nil(t, st)
+	require.Len(t, plans.Placements, 1)
+	state = &cycle{placement: gs.PlacementState(plans.Placements[0])}
+	_, st = p.PreFilter(ctx, state, pod, []fwk.NodeInfo{n})
+	require.Nil(t, st)
+	require.Nil(t, p.Filter(ctx, state, pod, n))
+	restored := member{pod: victims["one"]}
+	require.Nil(t, p.AddPod(ctx, state, pod, restored, n))
+	r, err := readState[*request](state, requestKey)
+	require.NoError(t, err)
+	require.Len(t, r.removed, 1)
+	require.Equal(t, []string{"two"}, p.remoteUsage(r, nil).Removed)
+	require.Len(t, victims, 2)
+	require.Nil(t, p.RemovePod(ctx, state, pod, restored, n))
+	r, err = readState[*request](state, requestKey)
+	require.NoError(t, err)
+	require.Len(t, r.removed, 2)
+	require.Len(t, p.allocations.View("a").Records, 2)
+}
+
+func TestSelfNominationFilterClone(t *testing.T) {
+	p, _, pod := setup(t)
+	p.nominator = nominator{pods: []fwk.PodInfo{member{pod: pod}}}
+	n := testNode{name: "a"}
+	ctx := t.Context()
+	state := &cycle{}
+	_, st := p.PreFilter(ctx, state, pod, []fwk.NodeInfo{n})
+	require.Nil(t, st)
+	// When the only nominee is the scheduling Pod the framework runs
+	// Filter on a clone without AddPod and skips the second pass.
+	require.Nil(t, p.Filter(ctx, state.Clone(), pod, n))
+	_, st = p.Score(ctx, state, pod, n)
+	require.Nil(t, st)
+	require.Nil(t, p.Reserve(ctx, state, pod, n.name))
+	p.Unreserve(ctx, state, pod, n.name)
 }

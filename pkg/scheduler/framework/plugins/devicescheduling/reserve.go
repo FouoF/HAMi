@@ -85,7 +85,7 @@ func (p *Plugin) Reserve(ctx context.Context, state fwk.CycleState, pod *corev1.
 	if r.attempt == "" {
 		return nil
 	}
-	c, err := readState[*candidate](state, candidateKey(node))
+	c, err := r.candidate(node)
 	if err != nil {
 		return fwk.AsStatus(err)
 	}

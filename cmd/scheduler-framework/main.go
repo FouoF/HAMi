@@ -87,7 +87,7 @@ func main() {
 			return nil, fmt.Errorf("invalid topology mode %q", config.TopologyMode)
 		}
 		initialized = true
-		plugin, err := devicescheduling.NewWithHandle(ctx, h)
+		plugin, err := devicescheduling.NewWithHandle(ctx, h, groupVictims)
 		if err != nil {
 			return nil, err
 		}

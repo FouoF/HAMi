@@ -44,8 +44,7 @@ func (p *Plugin) Filter(_ context.Context, state fwk.CycleState, pod *corev1.Pod
 	if r.attempt == "" {
 		return nil
 	}
-	key := candidateKey(name)
-	state.Delete(key)
+	r.candidates.Delete(name)
 	shared, err := trialState(state)
 	if err != nil {
 		return fwk.AsStatus(err)
@@ -62,7 +61,7 @@ func (p *Plugin) Filter(_ context.Context, state fwk.CycleState, pod *corev1.Pod
 	if r.target != nil && !reflect.DeepEqual(r.target.devices, c.devices) {
 		return fwk.NewStatus(fwk.Unschedulable, "device placement changed")
 	}
-	state.Write(key, c)
+	r.candidates.Store(name, c)
 	return nil
 }
 

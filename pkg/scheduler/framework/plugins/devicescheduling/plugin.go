@@ -44,6 +44,7 @@ var (
 )
 
 type Plugin struct {
+	groupVictims  GroupVictims
 	recovery      recovery
 	deletedOwners reservation.DeletedOwners
 	outcomes      *metrics.SchedulerOutcomeMetrics
@@ -60,12 +61,13 @@ type Plugin struct {
 	nominator     fwk.PodNominator
 }
 
-func New(ctx context.Context, client kubernetes.Interface, allocations *cache.AllocationCache, nominator fwk.PodNominator) *Plugin {
+func newPlugin(ctx context.Context, client kubernetes.Interface, allocations *cache.AllocationCache, nominator fwk.PodNominator, victims GroupVictims) *Plugin {
 	return &Plugin{
-		outcomes: metrics.NewSchedulerOutcomeMetrics(),
-		pending:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "hami_scheduler_pending_rollbacks", Help: "Device rollbacks awaiting confirmation."}),
-		waitTime: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "hami_scheduler_node_lock_wait_seconds", Help: "Time spent acquiring device locks.", Buckets: []float64{.001, .01, .1, 1, 5, 10, 20, 30}}),
-		ctx:      ctx, client: client, allocations: allocations, nominator: nominator}
+		groupVictims: victims,
+		outcomes:     metrics.NewSchedulerOutcomeMetrics(),
+		pending:      prometheus.NewGauge(prometheus.GaugeOpts{Name: "hami_scheduler_pending_rollbacks", Help: "Device rollbacks awaiting confirmation."}),
+		waitTime:     prometheus.NewHistogram(prometheus.HistogramOpts{Name: "hami_scheduler_node_lock_wait_seconds", Help: "Time spent acquiring device locks.", Buckets: []float64{.001, .01, .1, 1, 5, 10, 20, 30}}),
+		ctx:          ctx, client: client, allocations: allocations, nominator: nominator}
 }
 
 // EnablePreemption configures device reclamation before scheduling starts.

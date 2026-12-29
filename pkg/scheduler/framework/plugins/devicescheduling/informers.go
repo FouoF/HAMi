@@ -33,8 +33,11 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 )
 
-func NewWithHandle(ctx context.Context, h fwk.Handle) (*Plugin, error) {
-	p := New(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h)
+func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims) (*Plugin, error) {
+	if victims == nil {
+		return nil, fmt.Errorf("missing PodGroup victim reader")
+	}
+	p := newPlugin(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h, victims)
 	p.recorder = h.EventRecorder()
 	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
 		return nil, err

@@ -26,9 +26,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -54,16 +56,25 @@ import (
 
 // Run the upstream scheduling loop and DefaultBinder against a fake API.
 // Intercept the binding subresource to inspect the state seen by kubelet.
-func TestDeviceBinding(t *testing.T) { runBinding(t, false) }
+func TestDeviceBinding(t *testing.T) { runBinding(t, false, false) }
+
+func TestDevicePreemption(t *testing.T) { runBinding(t, false, true) }
 
 func TestPodGroupBinding(t *testing.T) {
 	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
 		features.GenericWorkload: true, features.TopologyAwareWorkloadScheduling: true,
 	})
-	runBinding(t, true)
+	runBinding(t, true, false)
 }
 
-func runBinding(t *testing.T, gang bool) {
+func TestPodGroupPreemption(t *testing.T) {
+	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
+		features.GenericWorkload: true, features.TopologyAwareWorkloadScheduling: true,
+	})
+	runBinding(t, true, true)
+}
+
+func runBinding(t *testing.T, gang, preempt bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	const schedulerName = "hami-scheduler"
@@ -77,6 +88,13 @@ func runBinding(t *testing.T, gang bool) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "pod-1", ResourceVersion: "2"}, Spec: corev1.PodSpec{SchedulerName: schedulerName, Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{gpu: resource.MustParse("1")}}}}}}
 	objects := []runtime.Object{node, pod}
 	expected := map[string]string{"job": "node"}
+	nodes := []string{node.Name}
+	if preempt {
+		high := int32(100)
+		pod.Spec.Priority = &high
+		card.Count = 1
+		node.Annotations[nvidia.RegisterAnnos] = device.MarshalNodeDevices([]*device.DeviceInfo{card})
+	}
 	if gang {
 		group := "workers"
 		pod.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{PodGroupName: &group}
@@ -94,7 +112,19 @@ func runBinding(t *testing.T, gang bool) {
 		second.Annotations[nvidia.RegisterAnnos] = device.MarshalNodeDevices([]*device.DeviceInfo{card})
 		pg := &schedulingv1beta1.PodGroup{ObjectMeta: metav1.ObjectMeta{Name: group, Namespace: "default", UID: "pg"}, Spec: schedulingv1beta1.PodGroupSpec{SchedulingPolicy: schedulingv1beta1.PodGroupSchedulingPolicy{Gang: &schedulingv1beta1.GangSchedulingPolicy{MinCount: 2}}}}
 		objects = append(objects, other, second, pg)
+		pg.Spec.Priority = pod.Spec.Priority
+		nodes = append(nodes, second.Name)
 		expected = map[string]string{"job": "second", "peer": "node"}
+	}
+	if preempt {
+		for i, n := range nodes {
+			low := pod.DeepCopy()
+			low.Spec.NodeName, low.Spec.SchedulingGroup, low.Spec.Priority = n, nil, nil
+			low.Name = "low-" + n
+			low.UID = k8stypes.UID(low.Name)
+			low.Annotations = map[string]string{nvidia.AllocatedDevicesAnnotation: device.EncodePodSingleDevice(device.PodSingleDevice{{{UUID: fmt.Sprintf("GPU-%d", i), Type: nvidia.NvidiaGPUDevice, Usedmem: 8192, Usedcores: 100}}})}
+			objects = append(objects, low)
+		}
 	}
 	cs := fake.NewClientset(objects...)
 	client.KubeClient = cs
@@ -149,12 +179,21 @@ func runBinding(t *testing.T, gang bool) {
 	})
 	factory := scheduler.NewInformerFactory(cs, 0, nil)
 	reg := frameworkruntime.Registry{devicescheduling.Name: func(c context.Context, _ runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
-		return devicescheduling.NewWithHandle(c, h)
+		p, err := devicescheduling.NewWithHandle(c, h, groupVictims)
+		if err != nil {
+			return nil, err
+		}
+		p.EnablePreemption(preempt)
+		return p, nil
 	}}
 	profile := schedulerapi.KubeSchedulerProfile{SchedulerName: schedulerName, Plugins: &schedulerapi.Plugins{MultiPoint: schedulerapi.PluginSet{Enabled: []schedulerapi.Plugin{{Name: "PrioritySort"}, {Name: devicescheduling.Name, Weight: 1}, {Name: "DefaultBinder"}}}}}
 	if gang {
 		profile.Plugins.MultiPoint.Enabled = append(profile.Plugins.MultiPoint.Enabled, schedulerapi.Plugin{Name: "GangScheduling"}, schedulerapi.Plugin{Name: "NodeAffinity", Weight: 1})
 		profile.PluginConfig = []schedulerapi.PluginConfig{{Name: "NodeAffinity", Args: &schedulerapi.NodeAffinityArgs{}}}
+	}
+	if preempt {
+		profile.Plugins.MultiPoint.Enabled = append(profile.Plugins.MultiPoint.Enabled, schedulerapi.Plugin{Name: "DefaultPreemption"})
+		profile.PluginConfig = append(profile.PluginConfig, schedulerapi.PluginConfig{Name: "DefaultPreemption", Args: &schedulerapi.DefaultPreemptionArgs{MinCandidateNodesPercentage: 10, MinCandidateNodesAbsolute: 1}})
 	}
 	recorder := events.NewFakeRecorder(20)
 	sched, err := scheduler.New(ctx, cs, factory, nil, func(string) events.EventRecorderLogger { return recorder }, scheduler.WithProfiles(profile), scheduler.WithFrameworkOutOfTreeRegistry(reg))
@@ -184,6 +223,14 @@ func runBinding(t *testing.T, gang bool) {
 			t.Log(msg)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
+		}
+	}
+	if preempt {
+		for _, n := range nodes {
+			name := "low-" + n
+			if _, err := cs.CoreV1().Pods("default").Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("expected victim %s to be deleted, got %v", name, err)
+			}
 		}
 	}
 }

@@ -18,6 +18,7 @@ package devicescheduling
 
 import (
 	"fmt"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -32,17 +33,19 @@ import (
 const requestKey fwk.StateKey = Name + "/request"
 
 type request struct {
-	target    *assignment
-	requests  device.PodDeviceRequests
-	weights   util.DeviceScoringWeights
-	policy    string
-	attempt   string
-	nominated map[string]nominations
-	removed   map[k8stypes.UID]*corev1.Pod
+	candidates *sync.Map // node name -> *candidate
+	target     *assignment
+	requests   device.PodDeviceRequests
+	weights    util.DeviceScoringWeights
+	policy     string
+	attempt    string
+	nominated  map[string]nominations
+	removed    map[k8stypes.UID]*corev1.Pod
 }
 
-// Values are immutable after publication. Each Filter replaces only its
-// node's entry, so a cloned cycle can retry a node without affecting its parent.
+// The framework can run Filter on a clone even when the only nominee is
+// the pod itself. Share results for identical membership so Score and Reserve
+// see that pass. AddPod and RemovePod fork the table before changing the view.
 func (r *request) Clone() fwk.StateData { return r }
 
 type candidate struct {
@@ -53,9 +56,17 @@ type candidate struct {
 	devices   device.PodDevices
 }
 
-func (c *candidate) Clone() fwk.StateData { return c }
-
-func candidateKey(node string) fwk.StateKey { return fwk.StateKey(Name + "/node/" + node) }
+func (r *request) candidate(node string) (*candidate, error) {
+	value, ok := r.candidates.Load(node)
+	if !ok {
+		return nil, fmt.Errorf("missing HAMi device candidate for node %q", node)
+	}
+	result, ok := value.(*candidate)
+	if !ok {
+		return nil, fmt.Errorf("invalid HAMi candidate %T for node %q", value, node)
+	}
+	return result, nil
+}
 
 func readState[T fwk.StateData](state fwk.CycleState, key fwk.StateKey) (T, error) {
 	var zero T

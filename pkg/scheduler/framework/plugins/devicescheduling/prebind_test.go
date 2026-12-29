@@ -124,7 +124,7 @@ func TestUncertainBindingRemainsCharged(t *testing.T) {
 	_, st := p.PreFilter(t.Context(), trial, next, nil)
 	require.Nil(t, st)
 	require.Nil(t, p.Filter(t.Context(), trial, next, testNode{name: "a"}))
-	candidate, err := readState[*candidate](trial, candidateKey("a"))
+	candidate, err := testCandidate(trial, "a")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, candidate.before.Devices.DeviceLists[0].Device.Used)
 	require.NotNil(t, p.allocations.Lookup(pod.UID))

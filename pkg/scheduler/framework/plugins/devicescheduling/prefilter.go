@@ -19,9 +19,11 @@ package devicescheduling
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -30,6 +32,16 @@ import (
 )
 
 func (p *Plugin) PreFilter(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodes []fwk.NodeInfo) (*fwk.PreFilterResult, *fwk.Status) {
+	// Without placement generation this is the first opportunity to
+	// snapshot victims. Even a CPU-only first member can condemn victims.
+	var removed map[k8stypes.UID]*corev1.Pod
+	if state.IsPodGroupSchedulingCycle() {
+		var err error
+		removed, err = p.groupVictims(state.GetPodGroupCycleState(), nodes)
+		if err != nil {
+			return nil, fwk.AsStatus(err)
+		}
+	}
 	r, st := p.parseRequest(ctx, pod, nodes)
 	if st != nil {
 		return nil, st
@@ -41,6 +53,8 @@ func (p *Plugin) PreFilter(ctx context.Context, state fwk.CycleState, pod *corev
 	if target == nil && needsPlacement(pod) {
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "HAMi topology requires native PodGroup placement")
 	}
+	r.removed = removed
+	r.candidates = new(sync.Map)
 	r.target = target
 	state.Write(requestKey, r)
 	if r.attempt == "" && target == nil {

@@ -21,6 +21,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -33,6 +34,11 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
+
+// GroupVictims reads the initial removals for the current group simulation.
+// The scheduler binary supplies the version-specific reader. Callers share
+// its immutable map until an AddPod or RemovePod callback changes membership.
+type GroupVictims func(fwk.PodGroupCycleState, []fwk.NodeInfo) (map[k8stypes.UID]*corev1.Pod, error)
 
 type nominations map[k8stypes.UID]*corev1.Pod
 
@@ -48,8 +54,8 @@ func (p *Plugin) nominations(ctx context.Context, pod *corev1.Pod, nodes []fwk.N
 	return result
 }
 
-// Only the framework's trial NodeInfo determines membership. The callbacks
-// track changes to the separate namespace-wide quota view.
+// Maintain the delta against real allocations for quota, remote shares and
+// local devices which must stay charged when device preemption is disabled.
 func (p *Plugin) PreFilterExtensions() fwk.PreFilterExtensions { return p }
 func (*Plugin) RemovePod(_ context.Context, state fwk.CycleState, _ *corev1.Pod, member fwk.PodInfo, _ fwk.NodeInfo) *fwk.Status {
 	r, err := readState[*request](state, requestKey)
@@ -57,6 +63,7 @@ func (*Plugin) RemovePod(_ context.Context, state fwk.CycleState, _ *corev1.Pod,
 		return fwk.AsStatus(err)
 	}
 	next := *r
+	next.candidates = new(sync.Map)
 	next.removed = maps.Clone(r.removed)
 	if next.removed == nil {
 		next.removed = make(map[k8stypes.UID]*corev1.Pod)
@@ -73,6 +80,7 @@ func (*Plugin) AddPod(_ context.Context, state fwk.CycleState, _ *corev1.Pod, me
 	}
 	other := member.GetPod()
 	next := *r
+	next.candidates = new(sync.Map)
 	if r.removed[other.UID] != nil {
 		next.removed = maps.Clone(r.removed)
 		delete(next.removed, other.UID)
