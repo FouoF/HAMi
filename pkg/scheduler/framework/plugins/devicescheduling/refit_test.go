@@ -41,17 +41,13 @@ import (
 )
 
 func TestRefitRespectsGPUReservation(t *testing.T) {
-	p, _, pod := setup(t)
-	originalReq, originalSupport, originalHandshake := device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos
-	device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos = maps.Clone(originalReq), maps.Clone(originalSupport), maps.Clone(originalHandshake)
+	p, pod := setupNvidia(t)
 	ns, sa := config.DevicePluginNamespace, config.DevicePluginServiceAccount
 	config.DevicePluginNamespace, config.DevicePluginServiceAccount = "system", "plugin"
 	t.Cleanup(func() {
-		device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos = originalReq, originalSupport, originalHandshake
 		config.DevicePluginNamespace, config.DevicePluginServiceAccount = ns, sa
 	})
 	const gpu = nvidia.NvidiaGPUDevice
-	device.DevicesMap = map[string]device.Devices{gpu: nvidia.InitNvidiaDevice(nvidia.NvidiaConfig{ResourceCountName: "nvidia.com/gpu", ResourceMemoryName: "nvidia.com/gpumem", ResourceCoreName: "nvidia.com/gpucores", DefaultGPUNum: 1})}
 	pod.Name, pod.Namespace, pod.ResourceVersion, pod.Spec.NodeName = "job", "ns", "5", "a"
 	pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 	raw := device.PodDevices{gpu: {{{UUID: "GPU-0", Type: gpu, Usedmem: 8192}}}}

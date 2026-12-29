@@ -17,6 +17,7 @@ limitations under the License.
 package devicescheduling
 
 import (
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 )
@@ -149,6 +151,19 @@ func setup(t *testing.T) (*Plugin, *backend, *corev1.Pod) {
 	plugin := newPlugin(t.Context(), nil, store, nil, noVictims)
 	plugin.EnablePreemption(true)
 	return plugin, b, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "task"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gpu"}}}}
+}
+
+func setupNvidia(t *testing.T) (*Plugin, *corev1.Pod) {
+	t.Helper()
+	p, _, pod := setup(t)
+	originalReq, originalSupport, originalHandshake := device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos
+	device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos = maps.Clone(originalReq), maps.Clone(originalSupport), maps.Clone(originalHandshake)
+	t.Cleanup(func() {
+		device.InRequestDevices, device.SupportDevices, util.HandshakeAnnos = originalReq, originalSupport, originalHandshake
+	})
+	const gpu = nvidia.NvidiaGPUDevice
+	device.DevicesMap = map[string]device.Devices{gpu: nvidia.InitNvidiaDevice(nvidia.NvidiaConfig{ResourceCountName: "nvidia.com/gpu", ResourceMemoryName: "nvidia.com/gpumem", ResourceCoreName: "nvidia.com/gpucores", DefaultGPUNum: 1})}
+	return p, pod
 }
 
 func addResident(t *testing.T, p *Plugin, existing *corev1.Pod) {

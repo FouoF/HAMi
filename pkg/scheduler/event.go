@@ -19,8 +19,8 @@ package scheduler
 import (
 	"fmt"
 
-	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,7 +62,7 @@ const (
 	EventReasonReservationReleased = "ReservationReleased"
 
 	// EventReasonQuotaKeyNotEnforced indicates that a ResourceQuota has a device key that neither HAMi nor Kubernetes enforces.
-	EventReasonQuotaKeyNotEnforced = "QuotaKeyNotEnforced"
+	EventReasonQuotaKeyNotEnforced = monitoring.QuotaKeyNotEnforced
 )
 
 func (s *Scheduler) addAllEventHandlers() {
@@ -145,17 +145,12 @@ func (s *Scheduler) recordReservationPhaseEvent(r *gpuReservation, status gpuRes
 }
 
 // recordUnenforcedQuotaEvents warns on the ResourceQuota about each device key that limits nothing.
-func (s *Scheduler) recordUnenforcedQuotaEvents(quota *corev1.ResourceQuota) {
+func (s *Scheduler) recordUnenforcedQuotaEvents(previous, quota *corev1.ResourceQuota) {
 	if quota == nil || s.eventRecorder == nil {
 		return
 	}
-	for _, limit := range device.UnenforcedLimits(quota) {
-		hint := "HAMi enforces only device memory and core resources"
-		if limit.Count {
-			hint = fmt.Sprintf("use requests.%s to limit the device count", limit.Resource)
-		}
-		s.eventRecorder.Eventf(quota, corev1.EventTypeWarning, EventReasonQuotaKeyNotEnforced,
-			"limits.%s is not enforced; %s", limit.Resource, hint)
+	for _, message := range monitoring.QuotaWarnings(previous, quota) {
+		s.eventRecorder.Event(quota, corev1.EventTypeWarning, EventReasonQuotaKeyNotEnforced, message)
 	}
 }
 

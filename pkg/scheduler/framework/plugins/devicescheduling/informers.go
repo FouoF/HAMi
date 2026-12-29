@@ -32,6 +32,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
+	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
 )
 
 func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims) (*Plugin, error) {
@@ -166,26 +167,7 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 	if err != nil {
 		return err
 	}
-	q := p.allocations.Quota()
-	quotaReg, err := quotas.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if quota, ok := obj.(*corev1.ResourceQuota); ok {
-				q.AddQuota(quota)
-			}
-		},
-		UpdateFunc: func(old, obj any) {
-			previous, ok := old.(*corev1.ResourceQuota)
-			current, valid := obj.(*corev1.ResourceQuota)
-			if ok && valid {
-				q.UpdateQuota(previous, current)
-			}
-		},
-		DeleteFunc: func(obj any) {
-			if quota := deleted[corev1.ResourceQuota](obj); quota != nil {
-				q.DelQuota(quota)
-			}
-		},
-	})
+	quotaReg, err := quotas.AddEventHandler(p.quotaHandlers())
 	if err != nil {
 		return err
 	}
@@ -193,4 +175,37 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 		p.synced = append(p.synced, reg.HasSyncedChecker().Done())
 	}
 	return nil
+}
+
+func (p *Plugin) quotaHandlers() toolscache.ResourceEventHandlerFuncs {
+	q := p.allocations.Quota()
+	warn := func(previous, current *corev1.ResourceQuota) {
+		if p.recorder == nil {
+			return
+		}
+		for _, message := range monitoring.QuotaWarnings(previous, current) {
+			p.recorder.Eventf(current, nil, corev1.EventTypeWarning, monitoring.QuotaKeyNotEnforced, "ValidateQuota", "%s", message)
+		}
+	}
+	return toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if quota, ok := obj.(*corev1.ResourceQuota); ok {
+				q.AddQuota(quota)
+				warn(nil, quota)
+			}
+		},
+		UpdateFunc: func(old, obj any) {
+			previous, ok := old.(*corev1.ResourceQuota)
+			current, valid := obj.(*corev1.ResourceQuota)
+			if ok && valid {
+				q.UpdateQuota(previous, current)
+				warn(previous, current)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if quota := deleted[corev1.ResourceQuota](obj); quota != nil {
+				q.DelQuota(quota)
+			}
+		},
+	}
 }

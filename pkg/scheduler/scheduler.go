@@ -33,7 +33,6 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -1264,7 +1263,7 @@ func (s *Scheduler) onAddQuota(obj any) {
 		return
 	}
 	s.quotaManager.AddQuota(quota)
-	s.recordUnenforcedQuotaEvents(quota)
+	s.recordUnenforcedQuotaEvents(nil, quota)
 }
 
 // onUpdateQuota applies both halves of the change under a single lock. Doing
@@ -1280,11 +1279,7 @@ func (s *Scheduler) onUpdateQuota(oldObj, newObj any) {
 		return
 	}
 	s.quotaManager.UpdateQuota(oldQuota, newQuota)
-	// Status updates and resyncs leave spec.hard as it is, do not warn again.
-	// A relist can deliver a recreated quota as an update with a new UID.
-	if oldQuota.UID != newQuota.UID || !equality.Semantic.DeepEqual(oldQuota.Spec.Hard, newQuota.Spec.Hard) {
-		s.recordUnenforcedQuotaEvents(newQuota)
-	}
+	s.recordUnenforcedQuotaEvents(oldQuota, newQuota)
 }
 
 func (s *Scheduler) onDelQuota(obj any) {
