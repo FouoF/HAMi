@@ -165,6 +165,7 @@ spec:
             {{- end }}
             - --config=/config/config.yaml
             - --device-config-file=/device-config.yaml
+            - {{ printf "--hami-kubernetes-version=%s" (toString .Values.scheduler.framework.kubernetesVersion) | quote }}
             - --hami-scheduler-name={{ .Values.schedulerName }}
             - --hami-http-address=0.0.0.0:{{ .Values.scheduler.service.httpTargetPort | default 9443 }}
             - --hami-metrics-address={{ .Values.scheduler.metricsBindAddress }}

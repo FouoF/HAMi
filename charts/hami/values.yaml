@@ -64,6 +64,8 @@ scheduler:
   # -- Choose `extender` for the existing HTTP scheduler or `framework` to run the bundled Kubernetes 1.38 scheduler with the HAMi plugin.
   mode: extender
   framework:
+    # -- Detect the API server version automatically or specify a compatibility target such as "1.34". Resource discovery still runs at startup.
+    kubernetesVersion: auto
     # -- Weight of HAMi device scoring alongside the other scheduler plugins.
     scoreWeight: 1
     # -- Enable native PodGroup placement. Requires GenericWorkload and TopologyAwareWorkloadScheduling on the control plane.

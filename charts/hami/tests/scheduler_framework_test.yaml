@@ -22,6 +22,10 @@ tests:
         template: scheduler/deployment.yaml
       - contains:
           path: spec.template.spec.containers[0].command
+          content: --hami-kubernetes-version=auto
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].command
           content: --device-preemption=false
         template: scheduler/deployment.yaml
       - contains:
@@ -146,3 +150,13 @@ tests:
       - failedTemplate:
           errorPattern: scheduler.framework.placement.maxPlacements must be a positive
         template: validate-values.yaml
+
+  - it: passes an explicit Framework compatibility target
+    set:
+      scheduler.mode: framework
+      scheduler.framework.kubernetesVersion: "1.34"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --hami-kubernetes-version=1.34
+        template: scheduler/deployment.yaml

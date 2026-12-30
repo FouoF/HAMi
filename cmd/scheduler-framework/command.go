@@ -38,11 +38,10 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler"
 )
 
-// Keep the v1.38 command lifecycle from kube-scheduler/app/server.go. The
-// upstream command hides the scheduler between Setup and Run, the only point
-// where the completed profile can be instrumented before scheduling starts.
+// Keep the v1.38 command lifecycle and instrument the completed profile before Run.
 func schedulerCommand(factory app.Option, instrument func(*scheduler.Scheduler) error) *cobra.Command {
 	opts := options.NewOptions()
+	var targetVersion string
 	cmd := &cobra.Command{
 		Use:               "scheduler-framework",
 		Long:              "Kubernetes scheduler with HAMi device scheduling.",
@@ -70,7 +69,7 @@ func schedulerCommand(factory app.Option, instrument func(*scheduler.Scheduler) 
 				case <-ctx.Done():
 				}
 			}()
-			cc, sched, err := app.Setup(ctx, opts, factory)
+			cc, sched, err := setupScheduler(ctx, opts, factory, targetVersion)
 			if err != nil {
 				return err
 			}
@@ -87,6 +86,7 @@ func schedulerCommand(factory app.Option, instrument func(*scheduler.Scheduler) 
 		},
 	}
 	nfs := opts.Flags
+	nfs.FlagSet("HAMi").StringVar(&targetVersion, "hami-kubernetes-version", "auto", "Kubernetes compatibility target (auto or a version such as 1.34). API availability is always discovered.")
 	verflag.AddFlags(nfs.FlagSet("global"))
 	globalflag.AddGlobalFlags(nfs.FlagSet("global"), "kube-scheduler", logs.SkipLoggingConfigurationFlags())
 	for _, flags := range nfs.FlagSets {
