@@ -16,7 +16,7 @@ webhooks:
       url: https://{{ .Values.scheduler.admissionWebhook.customURL.host}}:{{.Values.scheduler.admissionWebhook.customURL.port}}{{.Values.scheduler.admissionWebhook.customURL.path}}
       {{- else }}
       service:
-        name: {{ include "hami-vgpu.scheduler" . }}
+        name: {{ include (ternary "hami-vgpu.scheduler.webhook" "hami-vgpu.scheduler" (eq .Values.scheduler.mode "framework")) . }}
         namespace: {{ include "hami-vgpu.namespace" . }}
         path: /webhook
         port: {{ .Values.scheduler.service.httpPort }}

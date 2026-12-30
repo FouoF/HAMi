@@ -17,13 +17,19 @@ limitations under the License.
 package devicescheduling
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/events"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/nvidia"
 )
 
 func TestQuotaWarnings(t *testing.T) {
@@ -65,4 +71,37 @@ func TestQuotaWarnings(t *testing.T) {
 	fixed.Spec.Hard["requests.nvidia.com/gpu"] = resource.MustParse("2")
 	handlers.OnUpdate(changed, fixed)
 	require.Empty(t, recorder.Events)
+}
+
+func TestAdmissionQuotaBeforeLeadership(t *testing.T) {
+	p, pod := setupNvidia(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p.ctx = ctx
+	active := make(chan struct{})
+	p.synced = []<-chan struct{}{active}
+	const gpu = nvidia.NvidiaGPUDevice
+	pod.Name, pod.Namespace, pod.Spec.NodeName = "bound", "test", "node"
+	pod.Annotations = device.EncodePodDevices(device.SupportDevices, device.PodDevices{gpu: {{{Type: gpu, UUID: "GPU-0", Usedmem: 768}}}})
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu", Namespace: pod.Namespace, UID: "quota"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"limits.nvidia.com/gpumem": resource.MustParse("1024")}},
+	}
+	p.client = fake.NewClientset(pod, quota)
+	current, err := p.StartAdmissionQuota()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return current() != nil }, 5*time.Second, 10*time.Millisecond)
+	standby := current()
+	require.NotSame(t, p.allocations.Quota(), standby)
+	require.False(t, p.Ready())
+	request := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace}}
+	require.False(t, standby.FitQuotaForPod(request, 512, 0, gpu))
+	require.True(t, standby.FitQuotaForPod(request, 256, 0, gpu))
+	require.NoError(t, p.client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}))
+	require.Eventually(t, func() bool { return standby.FitQuotaForPod(request, 1024, 0, gpu) }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, standby.FitQuotaForPod(request, 1025, 0, gpu))
+	close(active)
+	require.Eventually(t, func() bool { return current() == p.allocations.Quota() }, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	require.Nil(t, current())
 }

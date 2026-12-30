@@ -1,0 +1,18 @@
+{{- if and (eq .Values.scheduler.mode "framework") .Values.scheduler.admissionWebhook.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hami-vgpu.scheduler.webhook" . }}
+  namespace: {{ include "hami-vgpu.namespace" . }}
+  labels:
+    app.kubernetes.io/component: hami-admission
+    {{- include "hami-vgpu.labels" . | nindent 4 }}
+spec:
+  ports:
+    - name: https
+      port: {{ .Values.scheduler.service.httpPort | default 443 }}
+      targetPort: https
+  selector:
+    app.kubernetes.io/component: hami-scheduler
+    {{- include "hami-vgpu.selectorLabels" . | nindent 4 }}
+{{- end }}

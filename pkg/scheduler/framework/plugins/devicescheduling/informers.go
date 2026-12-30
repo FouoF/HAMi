@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 
@@ -181,13 +182,16 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 }
 
 func (p *Plugin) quotaHandlers() toolscache.ResourceEventHandlerFuncs {
-	q := p.allocations.Quota()
+	return quotaHandlers(p.allocations.Quota(), p.recorder)
+}
+
+func quotaHandlers(q *device.QuotaManager, recorder events.EventRecorderLogger) toolscache.ResourceEventHandlerFuncs {
 	warn := func(previous, current *corev1.ResourceQuota) {
-		if p.recorder == nil {
+		if recorder == nil {
 			return
 		}
 		for _, message := range monitoring.QuotaWarnings(previous, current) {
-			p.recorder.Eventf(current, nil, corev1.EventTypeWarning, monitoring.QuotaKeyNotEnforced, "ValidateQuota", "%s", message)
+			recorder.Eventf(current, nil, corev1.EventTypeWarning, monitoring.QuotaKeyNotEnforced, "ValidateQuota", "%s", message)
 		}
 	}
 	return toolscache.ResourceEventHandlerFuncs{

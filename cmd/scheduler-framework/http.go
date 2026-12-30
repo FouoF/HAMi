@@ -84,13 +84,24 @@ func (o endpoints) start(ctx context.Context, p *devicescheduling.Plugin) error 
 		if err != nil {
 			return fmt.Errorf("load webhook certificate: %w", err)
 		}
-		wh, err := admission.NewWithPlacementValidation(func(pod *corev1.Pod) error { return devicescheduling.ValidatePlacement(pod, o.placement) })
+		quota, err := p.StartAdmissionQuota()
+		if err != nil {
+			return fmt.Errorf("start webhook quota informers: %w", err)
+		}
+		wh, err := admission.NewWithQuota(func(pod *corev1.Pod) error { return devicescheduling.ValidatePlacement(pod, o.placement) }, quota)
 		if err != nil {
 			return err
 		}
+		mux.HandleFunc("/webhook-readyz", func(w http.ResponseWriter, r *http.Request) {
+			if quota() == nil {
+				http.Error(w, "waiting for admission quota", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
 		mux.HandleFunc("POST /webhook", func(w http.ResponseWriter, r *http.Request) {
-			if !p.Ready() {
-				http.Error(w, "scheduler not ready", http.StatusServiceUnavailable)
+			if quota() == nil {
+				http.Error(w, "webhook not ready", http.StatusServiceUnavailable)
 				return
 			}
 			wh.ServeHTTP(w, r)

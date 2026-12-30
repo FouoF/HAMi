@@ -308,10 +308,11 @@ spec:
             failureThreshold: 3
             timeoutSeconds: 5
           {{- end }}
-          {{- if .Values.scheduler.leaderElect }}
+          {{- $webhookReady := and $framework .Values.scheduler.admissionWebhook.enabled }}
+          {{- if or .Values.scheduler.leaderElect $webhookReady }}
           readinessProbe:
             httpGet:
-              path: {{ ternary "/healthz" "/readyz" $framework }}
+              path: {{ ternary "/webhook-readyz" (ternary "/healthz" "/readyz" $framework) $webhookReady }}
               {{- if .Values.scheduler.admissionWebhook.enabled }}
               port: https
               scheme: HTTPS

@@ -12,6 +12,10 @@ spec:
   dnsNames:
     - {{ include "hami-vgpu.scheduler" . }}.{{ include "hami-vgpu.namespace" . }}.svc
     - {{ include "hami-vgpu.scheduler" . }}.{{ include "hami-vgpu.namespace" . }}.svc.cluster.local
+    {{- if eq .Values.scheduler.mode "framework" }}
+    - {{ include "hami-vgpu.scheduler.webhook" . }}.{{ include "hami-vgpu.namespace" . }}.svc
+    - {{ include "hami-vgpu.scheduler.webhook" . }}.{{ include "hami-vgpu.namespace" . }}.svc.cluster.local
+    {{- end }}
   issuerRef:
     kind: Issuer
     name: {{ include "hami-vgpu.scheduler" . }}-selfsigned-issuer

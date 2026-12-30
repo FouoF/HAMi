@@ -60,6 +60,7 @@ import (
 const template = "Processing admission hook for pod %v/%v, UID: %v"
 
 type webhook struct {
+	quota             func() *device.QuotaManager
 	validatePlacement func(*corev1.Pod) error
 	decoder           admission.Decoder
 }
@@ -69,13 +70,18 @@ func NewWebHook() (*admission.Webhook, error) {
 }
 
 func NewWithPlacementValidation(validate func(*corev1.Pod) error) (*admission.Webhook, error) {
+	return NewWithQuota(validate, device.GetLocalCache)
+}
+
+// NewWithQuota selects the admission quota snapshot once per request.
+func NewWithQuota(validate func(*corev1.Pod) error, quota func() *device.QuotaManager) (*admission.Webhook, error) {
 	logf.SetLogger(klog.NewKlogr())
 	schema := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(schema); err != nil {
 		return nil, err
 	}
 	decoder := admission.NewDecoder(schema)
-	wh := &admission.Webhook{Handler: &webhook{decoder: decoder, validatePlacement: validate}}
+	wh := &admission.Webhook{Handler: &webhook{decoder: decoder, validatePlacement: validate, quota: quota}}
 	wh.WithContextFunc = tracing.ExtractRequest
 	return wh, nil
 }
@@ -214,7 +220,11 @@ func (h *webhook) Handle(ctx context.Context, req admission.Request) admission.R
 		tracing.SetError(span, "pod presets "+annotation)
 		return admission.Denied(fmt.Sprintf("annotation %s is written by the scheduler and cannot be set when creating a pod", annotation))
 	}
-	if err := FitResourceQuota(pod); err != nil {
+	q := h.quota()
+	if q == nil {
+		return admission.Denied("admission quota cache is not ready")
+	}
+	if err := fitResourceQuota(pod, q); err != nil {
 		tracing.SetError(span, err.Error())
 		return admission.Denied(err.Error())
 	}
@@ -550,6 +560,10 @@ func isPrivilegedContainer(ctr *corev1.Container) bool {
 }
 
 func FitResourceQuota(pod *corev1.Pod) error {
+	return fitResourceQuota(pod, device.GetLocalCache())
+}
+
+func fitResourceQuota(pod *corev1.Pod, q *device.QuotaManager) error {
 	for deviceName, dev := range device.GetDevices() {
 		resourceNames := dev.GetResourceNames()
 		if len(resourceNames.ResourceMemoryName) == 0 && len(resourceNames.ResourceCoreName) == 0 {
@@ -592,7 +606,7 @@ func FitResourceQuota(pod *corev1.Pod) error {
 		}
 
 		klog.V(5).Infof("Checking quota for device %s: memory %d, cores %d", deviceName, memoryReq, coresReq)
-		if blocked := device.GetLocalCache().BlockingQuotaForPod(pod, memoryReq, coresReq, deviceName); blocked != nil {
+		if blocked := q.BlockingQuotaForPod(pod, memoryReq, coresReq, deviceName); blocked != nil {
 			klog.Infof(template+" - Denying admission", pod.Namespace, pod.Name, pod.UID)
 			return fmt.Errorf("exceeding resource quota for device %s: quota=%s, resource=%s, used=%d, limit=%d",
 				deviceName, blocked.Name, blocked.Resource, blocked.Used, blocked.Limit)

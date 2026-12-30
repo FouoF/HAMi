@@ -1,0 +1,76 @@
+suite: Framework webhook availability
+templates:
+  - scheduler/configmap.yaml
+  - scheduler/device-configmap.yaml
+  - scheduler/webhook-service.yaml
+  - scheduler/service.yaml
+  - scheduler/webhook.yaml
+  - scheduler/deployment.yaml
+  - scheduler/job-patch/job-createSecret.yaml
+  - scheduler/certmanager.yaml
+release:
+  name: hami
+  namespace: hami-system
+capabilities:
+  majorVersion: 1
+  minorVersion: 38
+tests:
+  - it: routes admission to all ready replicas and refit to the leader
+    set:
+      scheduler.mode: framework
+    asserts:
+      - equal:
+          path: webhooks[0].clientConfig.service.name
+          value: hami-webhook
+        template: scheduler/webhook.yaml
+      - equal:
+          path: metadata.name
+          value: hami-webhook
+        template: scheduler/webhook-service.yaml
+      - notExists:
+          path: spec.selector["hami.io/scheduler-role"]
+        template: scheduler/webhook-service.yaml
+      - equal:
+          path: spec.selector["hami.io/scheduler-role"]
+          value: leader
+        template: scheduler/service.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /webhook-readyz
+        template: scheduler/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --host=hami-scheduler.hami-system.svc,127.0.0.1,hami-webhook.hami-system.svc
+        template: scheduler/job-patch/job-createSecret.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --secret-name=hami-framework-tls
+        template: scheduler/job-patch/job-createSecret.yaml
+  - it: includes the admission Service in the cert-manager certificate
+    set:
+      scheduler.mode: framework
+      scheduler.certManager.enabled: true
+      scheduler.patch.enabled: false
+    template: scheduler/certmanager.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.dnsNames
+          content: hami-webhook.hami-system.svc
+  - it: omits the admission Service when disabled
+    set:
+      scheduler.mode: framework
+      scheduler.admissionWebhook.enabled: false
+    template: scheduler/webhook-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: keeps the extender webhook on the scheduler Service
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: scheduler/webhook-service.yaml
+      - equal:
+          path: webhooks[0].clientConfig.service.name
+          value: hami-scheduler
+        template: scheduler/webhook.yaml

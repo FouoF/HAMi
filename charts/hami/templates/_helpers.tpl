@@ -67,7 +67,12 @@ Defaults to true; a plain `default true` pipe would swallow an explicit false.
 The tls secret name for Scheduler
 */}}
 {{- define "hami-vgpu.scheduler.tls" -}}
+{{- /* certgen skips existing secrets. The framework certificate needs a second Service SAN. */ -}}
+{{- if and (eq .Values.scheduler.mode "framework") .Values.scheduler.admissionWebhook.enabled .Values.scheduler.patch.enabled (not .Values.scheduler.certManager.enabled) -}}
+{{- printf "%s-framework-tls" ( include "hami-vgpu.fullname" . ) | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
 {{- printf "%s-scheduler-tls" ( include "hami-vgpu.fullname" . ) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
