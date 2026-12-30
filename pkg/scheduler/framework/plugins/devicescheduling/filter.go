@@ -37,6 +37,9 @@ func (p *Plugin) Filter(_ context.Context, state fwk.CycleState, pod *corev1.Pod
 	if err != nil {
 		return fwk.AsStatus(err)
 	}
+	if r.target != nil && r.target.reject != "" {
+		return fwk.NewStatus(fwk.Unschedulable, r.target.reject)
+	}
 	name := node.Node().Name
 	if r.target != nil && r.target.node != name {
 		return fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "node outside HAMi placement")

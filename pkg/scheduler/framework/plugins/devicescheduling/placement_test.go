@@ -88,7 +88,8 @@ func TestJointPlacements(t *testing.T) {
 	first.Annotations[util.TopologyModeAnnotationKey] = util.TopologyModeHard
 	result, st = p.GeneratePlacements(t.Context(), state, g, parent)
 	require.Nil(t, st)
-	require.Empty(t, result.Placements)
+	require.Len(t, result.Placements, 1)
+	require.Equal(t, "hami-no-plan", result.Placements[0].Name)
 }
 
 func TestHeterogeneousSuperPodPlacement(t *testing.T) {
@@ -117,7 +118,20 @@ func TestHeterogeneousSuperPodPlacement(t *testing.T) {
 	state := groupState{scopes: map[*fwk.Placement]*placement{}}
 	result, st := p.GeneratePlacements(t.Context(), state, g, parent)
 	require.Nil(t, st)
-	require.Empty(t, result.Placements)
+	require.Len(t, result.Placements, 1)
+	rejected := result.Placements[0]
+	require.Equal(t, parent.Nodes, rejected.Nodes)
+	for _, pod := range g.pods {
+		cycle := &cycle{placement: state.PlacementState(rejected)}
+		_, st = p.PreFilter(t.Context(), cycle, pod, rejected.Nodes)
+		require.Nil(t, st)
+		for _, node := range rejected.Nodes {
+			st = p.Filter(t.Context(), cycle, pod, node)
+			require.Equal(t, fwk.Unschedulable, st.Code())
+			require.Equal(t, "no feasible HAMi placement", st.Message())
+		}
+		require.Nil(t, p.allocations.Lookup(pod.UID))
+	}
 
 	add("e", "feasible", 8192)
 	add("f", "feasible", 4096)

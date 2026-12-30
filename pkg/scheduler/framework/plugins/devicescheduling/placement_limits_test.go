@@ -80,13 +80,18 @@ func TestPlacementSearchBudget(t *testing.T) {
 				g := group{pods: []*corev1.Pod{pod}}
 				result, st := p.GeneratePlacements(t.Context(), state, g, parent)
 				require.Nil(t, st)
-				require.Len(t, result.Placements, tc.wantPlans)
-				require.Len(t, state.scopes, tc.wantPlans)
+				require.Len(t, result.Placements, max(1, tc.wantPlans))
+				require.Len(t, state.scopes, max(1, tc.wantPlans))
 				for _, pl := range result.Placements {
 					target, err := placementTarget(&cycle{placement: state.PlacementState(pl)}, pod.UID)
 					require.NoError(t, err)
 					require.NotNil(t, target)
-					require.Equal(t, pl.Nodes[0].Node().Name, target.node)
+					if tc.wantPlans == 0 {
+						require.Equal(t, "HAMi placement search timed out", target.reject)
+						require.Empty(t, target.node)
+					} else {
+						require.Equal(t, pl.Nodes[0].Node().Name, target.node)
+					}
 				}
 				families, err := p.Registry(false).Gather()
 				require.NoError(t, err)
@@ -140,9 +145,19 @@ func TestPlacementBudgetIncludesInformerWait(t *testing.T) {
 		p.synced = []<-chan struct{}{make(chan struct{})}
 		pod.Annotations = map[string]string{util.TopologyGangSizeAnnotationKey: "1"}
 		start := time.Now()
-		result, st := p.GeneratePlacements(t.Context(), groupState{}, group{pods: []*corev1.Pod{pod}}, &fwk.Placement{Nodes: []fwk.NodeInfo{testNode{name: "a"}}})
+		state := groupState{scopes: map[*fwk.Placement]*placement{}}
+		nodes := []fwk.NodeInfo{testNode{name: "a"}}
+		result, st := p.GeneratePlacements(t.Context(), state, group{pods: []*corev1.Pod{pod}}, &fwk.Placement{Nodes: nodes})
 		require.Nil(t, st)
-		require.Empty(t, result.Placements)
+		require.Len(t, result.Placements, 1)
+		cycle := &cycle{placement: state.PlacementState(result.Placements[0])}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, st = p.PreFilter(ctx, cycle, pod, nodes)
+		require.Nil(t, st)
+		st = p.Filter(ctx, cycle, pod, nodes[0])
+		require.Equal(t, fwk.Unschedulable, st.Code())
+		require.Equal(t, "HAMi placement search timed out", st.Message())
 		require.Equal(t, p.placementLimits.MaxSearchTime, time.Since(start))
 	})
 }

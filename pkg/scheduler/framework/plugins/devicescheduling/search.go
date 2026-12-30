@@ -176,7 +176,7 @@ func (s *jointSearch) replay(assigned map[string][]int) *jointPlan {
 	return plan
 }
 
-func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement) (result *fwk.GeneratePlacementsResult, status *fwk.Status) {
+func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement) (*fwk.GeneratePlacementsResult, *fwk.Status) {
 	start := time.Now()
 	removed, err := p.groupVictims(state, parent.Nodes)
 	if err != nil {
@@ -187,52 +187,76 @@ func (p *Plugin) GeneratePlacements(ctx context.Context, state fwk.PodGroupCycle
 		return &fwk.GeneratePlacementsResult{Placements: []*fwk.Placement{parent}}, nil
 	}
 	search := jointSearch{ctx: ctx, plugin: p, pods: pods, deadline: start.Add(p.placementLimits.MaxSearchTime)}
-	defer func() {
-		m := &p.placementMetrics
-		m.duration.Observe(time.Since(start).Seconds())
-		count := 0
-		if result != nil {
-			count = len(result.Placements)
-		}
-		m.candidates.Observe(float64(count))
-		if search.exhausted != "" {
-			m.exhausted.WithLabelValues(search.exhausted).Inc()
-		}
-	}()
-	result = new(fwk.GeneratePlacementsResult)
-	if search.stopped() {
-		return result, search.failure
+	result, status := search.run(state, group, parent, removed)
+	m := &p.placementMetrics
+	m.duration.Observe(time.Since(start).Seconds())
+	count := 0
+	if result != nil {
+		count = len(result.Placements)
 	}
-	c, err := placementConstraints(group, parent, search.stopped)
+	m.candidates.Observe(float64(count))
+	if search.exhausted != "" {
+		m.exhausted.WithLabelValues(search.exhausted).Inc()
+	}
+	if !status.IsSuccess() || count > 0 {
+		return result, status
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fwk.AsStatus(err)
+	}
+
+	// In Kubernetes 1.38 an empty result skips DRA PreFilter initialization
+	// and loses the rejecting plugin for queueing hints. Run a placement
+	// that fails in Filter instead. It is never a real candidate.
+	reason := "no feasible HAMi placement"
+	if search.exhausted == limitTime {
+		reason = "HAMi placement search timed out"
+	}
+	placeholder := &fwk.Placement{Name: "hami-no-plan", Nodes: parent.Nodes}
+	plan := &jointPlan{members: make(map[k8stypes.UID]*assignment, len(pods))}
+	rejected := &assignment{reject: reason}
+	for _, pod := range pods {
+		plan.members[pod.UID] = rejected
+	}
+	state.PlacementState(placeholder).Write(planKey, plan)
+	return &fwk.GeneratePlacementsResult{Placements: []*fwk.Placement{placeholder}}, nil
+}
+
+func (s *jointSearch) run(state fwk.PodGroupCycleState, group fwk.PodGroupInfo, parent *fwk.Placement, removed map[k8stypes.UID]*corev1.Pod) (*fwk.GeneratePlacementsResult, *fwk.Status) {
+	result := new(fwk.GeneratePlacementsResult)
+	if s.stopped() {
+		return result, s.failure
+	}
+	c, err := placementConstraints(group, parent, s.stopped)
 	if err != nil {
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, err.Error())
 	}
-	if search.stopped() {
-		return result, search.failure
+	if s.stopped() {
+		return result, s.failure
 	}
-	search.constraints = c
+	s.constraints = c
 	// Parsing can block on informer synchronization. Bound the wait without
 	// converting cancellation of the scheduling cycle into a successful search.
-	parseCtx, cancel := context.WithDeadline(ctx, search.deadline)
+	parseCtx, cancel := context.WithDeadline(s.ctx, s.deadline)
 	defer cancel()
-	for _, pod := range pods {
-		if search.stopped() {
-			return result, search.failure
+	for _, pod := range s.pods {
+		if s.stopped() {
+			return result, s.failure
 		}
-		r, st := p.parseRequest(parseCtx, pod, parent.Nodes)
+		r, st := s.plugin.parseRequest(parseCtx, pod, parent.Nodes)
 		if st != nil {
-			if errors.Is(st.AsError(), context.DeadlineExceeded) && search.stopped() {
-				return result, search.failure
+			if errors.Is(st.AsError(), context.DeadlineExceeded) && s.stopped() {
+				return result, s.failure
 			}
 			return nil, st
 		}
 		r.removed = removed
-		search.requests = append(search.requests, r)
-		search.hosts = append(search.hosts, newHostRequest(pod))
+		s.requests = append(s.requests, r)
+		s.hosts = append(s.hosts, newHostRequest(pod))
 	}
-	search.generate(state, result)
-	if search.failure != nil {
-		return nil, search.failure
+	s.generate(state, result)
+	if s.failure != nil {
+		return nil, s.failure
 	}
 	return result, nil
 }

@@ -39,6 +39,7 @@ import (
 const planKey fwk.StateKey = Name + "/placement"
 
 type assignment struct {
+	reject  string
 	node    string
 	devices device.PodDevices
 }

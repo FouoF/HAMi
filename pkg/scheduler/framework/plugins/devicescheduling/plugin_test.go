@@ -417,7 +417,11 @@ func TestGroupPreemptionInitialVictims(t *testing.T) {
 	gs := groupState{scopes: map[*fwk.Placement]*placement{}}
 	plans, st := p.GeneratePlacements(ctx, gs, g, parent)
 	require.Nil(t, st)
-	require.Empty(t, plans.Placements)
+	require.Len(t, plans.Placements, 1)
+	state = &cycle{placement: gs.PlacementState(plans.Placements[0])}
+	_, st = p.PreFilter(ctx, state, pod, []fwk.NodeInfo{n})
+	require.Nil(t, st)
+	require.Equal(t, fwk.Unschedulable, p.Filter(ctx, state, pod, n).Code())
 	p.EnablePreemption(true)
 	plans, st = p.GeneratePlacements(ctx, gs, g, parent)
 	require.Nil(t, st)

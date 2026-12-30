@@ -32,6 +32,16 @@ import (
 )
 
 func (p *Plugin) PreFilter(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, nodes []fwk.NodeInfo) (*fwk.PreFilterResult, *fwk.Status) {
+	target, err := placementTarget(state, pod.UID)
+	if err != nil {
+		return nil, fwk.AsStatus(err)
+	}
+	// A placeholder can never allocate. In particular, don't wait again
+	// for informer sync if that already exhausted the search budget.
+	if target != nil && target.reject != "" {
+		state.Write(requestKey, &request{target: target})
+		return nil, nil
+	}
 	// Without placement generation this is the first opportunity to
 	// snapshot victims. Even a CPU-only first member can condemn victims.
 	var removed map[k8stypes.UID]*corev1.Pod
@@ -45,10 +55,6 @@ func (p *Plugin) PreFilter(ctx context.Context, state fwk.CycleState, pod *corev
 	r, st := p.parseRequest(ctx, pod, nodes)
 	if st != nil {
 		return nil, st
-	}
-	target, err := placementTarget(state, pod.UID)
-	if err != nil {
-		return nil, fwk.AsStatus(err)
 	}
 	if target == nil && needsPlacement(pod) {
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "HAMi topology requires native PodGroup placement")

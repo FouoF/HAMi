@@ -197,6 +197,12 @@ func runBinding(t *testing.T, gang, preempt bool) {
 		profile.Plugins.MultiPoint.Enabled = append(profile.Plugins.MultiPoint.Enabled, schedulerapi.Plugin{Name: "GangScheduling"}, schedulerapi.Plugin{Name: "NodeAffinity", Weight: 1})
 		profile.PluginConfig = []schedulerapi.PluginConfig{{Name: "NodeAffinity", Args: &schedulerapi.NodeAffinityArgs{}}}
 	}
+	if gang && preempt {
+		// Like the default profile, run DRA before DefaultPreemption even
+		// for Device Plugin pods. Its PodGroupPostFilter needs PreFilter state.
+		profile.Plugins.MultiPoint.Enabled = append(profile.Plugins.MultiPoint.Enabled, schedulerapi.Plugin{Name: "DynamicResources", Weight: 2})
+		profile.PluginConfig = append(profile.PluginConfig, schedulerapi.PluginConfig{Name: "DynamicResources", Args: &schedulerapi.DynamicResourcesArgs{}})
+	}
 	if preempt {
 		profile.Plugins.MultiPoint.Enabled = append(profile.Plugins.MultiPoint.Enabled, schedulerapi.Plugin{Name: "DefaultPreemption"})
 		profile.PluginConfig = append(profile.PluginConfig, schedulerapi.PluginConfig{Name: "DefaultPreemption", Args: &schedulerapi.DefaultPreemptionArgs{MinCandidateNodesPercentage: 10, MinCandidateNodesAbsolute: 1}})
