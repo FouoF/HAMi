@@ -49,12 +49,20 @@ func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims, limi
 	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
 		return nil, err
 	}
+	var reconcileReservations func(context.Context)
 	if config.GPUReservations {
-		if err := p.watchReservations(h); err != nil {
+		var err error
+		reconcileReservations, err = p.registerReservations(h)
+		if err != nil {
 			return nil, err
 		}
 	}
+	// Recovery waits for all informer handlers and adds the final readiness
+	// gate. Start workers that read Ready only after p.synced is complete.
 	p.recoverInitial(h.ProfileName())
+	if reconcileReservations != nil {
+		go wait.UntilWithContext(ctx, reconcileReservations, time.Second)
+	}
 	p.startRemoteGPU(h.SharedInformerFactory().Core().V1().Pods().Informer().HasSynced)
 	go wait.UntilWithContext(ctx, func(context.Context) {
 		if p.Ready() {

@@ -29,10 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
-	corelisters "k8s.io/client-go/listers/core/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
@@ -44,16 +42,16 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/reservation"
 )
 
-func (p *Plugin) watchReservations(h fwk.Handle) error {
+func (p *Plugin) registerReservations(h fwk.Handle) (func(context.Context), error) {
 	client, err := dynamic.NewForConfig(h.KubeConfig())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	api := client.Resource(reservation.Resource)
 	ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
 	defer cancel()
 	if _, err := api.List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
-		return fmt.Errorf("list GPUReservations: %w", err)
+		return nil, fmt.Errorf("list GPUReservations: %w", err)
 	}
 	informer := dynamicinformer.NewDynamicSharedInformerFactory(client, 0).ForResource(reservation.Resource).Informer()
 	update := func(old k8stypes.UID, obj any) {
@@ -83,25 +81,23 @@ func (p *Plugin) watchReservations(h fwk.Handle) error {
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p.synced = append(p.synced, reg.HasSyncedChecker().Done())
-	pods := h.SharedInformerFactory().Core().V1().Pods().Lister()
 	go informer.Run(p.ctx.Done())
-	go wait.UntilWithContext(p.ctx, func(ctx context.Context) {
+	return func(ctx context.Context) {
 		if p.Ready() {
-			p.syncReservations(ctx, api, pods)
+			p.syncReservations(ctx, api)
 		}
-	}, time.Second)
-	return nil
+	}, nil
 }
 
-func (p *Plugin) syncReservations(ctx context.Context, api dynamic.NamespaceableResourceInterface, pods corelisters.PodLister) {
+func (p *Plugin) syncReservations(ctx context.Context, api dynamic.NamespaceableResourceInterface) {
 	p.deletedOwners.Prune(time.Now())
 	counted := map[string][]*reservation.Reservation{}
 	for _, r := range p.allocations.Reservations() {
 		node := r.Spec.NodeName
-		owners, err := pods.Pods(r.Namespace).List(labels.Everything())
+		owners, err := p.pods.Pods(r.Namespace).List(labels.Everything())
 		if err != nil {
 			klog.ErrorS(err, "Cannot list GPUReservation owners")
 			return
