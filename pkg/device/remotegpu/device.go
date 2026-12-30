@@ -314,6 +314,15 @@ func (dev *RemoteGPUDevices) WaitForFleet(pod *corev1.Pod, rev uint64) {
 	dev.pool.wait(pod, rev)
 }
 
+// AvailabilityRevision also tracks released bookings, listed clients and
+// selector changes. The Framework scheduler consumes it after publishing
+// inventory. Extender waiters continue to use FleetRevision.
+func (dev *RemoteGPUDevices) AvailabilityRevision() uint64 {
+	dev.pool.mu.Lock()
+	defer dev.pool.mu.Unlock()
+	return dev.pool.availRev
+}
+
 // FleetRevision changes whenever the lupine fleet does.
 func (dev *RemoteGPUDevices) FleetRevision() uint64 {
 	return dev.pool.revision()

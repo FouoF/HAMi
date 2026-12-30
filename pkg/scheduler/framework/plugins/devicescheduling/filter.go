@@ -75,9 +75,13 @@ func (p *Plugin) evaluate(r *request, pod *corev1.Pod, node fwk.NodeInfo, trials
 	if p.recovery.blocked(name, pod) {
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "recovering device delivery")
 	}
+	rev := p.waiting.begin()
+	var blockers []waitKey
+	defer func() { p.finishCheck(pod, rev, blockers) }()
 	view := p.allocations.View(name)
 	inventory := view.Inventory
 	if inventory == nil {
+		blockers = allocationBlockers(pod, r.requests, nil, false)
 		return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, common.NodeUnregistered)
 	}
 	if inventory.ID != name {
@@ -163,20 +167,25 @@ func (p *Plugin) evaluate(r *request, pod *corev1.Pod, node fwk.NodeInfo, trials
 	held := cache.Held(view.Reservations, pod, used, nil)
 	var nominees []*device.PodInfo
 	remote := p.remoteUsage(r, trials)
-	if st := r.protect(usage, used, quota, view, &nominees, remote); st != nil {
+	if keys, st := r.protect(usage, used, quota, view, &nominees, remote); st != nil {
+		blockers = keys
 		return nil, st
 	}
-	for _, entry := range cache.Held(view.Reservations, pod, used, nominees) {
+	effectiveHeld := cache.Held(view.Reservations, pod, used, nominees)
+	for _, entry := range effectiveHeld {
 		usage.AddPod(entry)
 	}
-	plan, reason := allocator.Allocate(usage, &device.SchedulingContext{Pod: pod, NodeInfo: &info, Quota: quota, Remote: remote}, r.requests, r.weights)
+	probe := &quotaProbe{HypotheticalUsage: quota}
+	plan, reason := allocator.Allocate(usage, &device.SchedulingContext{Pod: pod, NodeInfo: &info, Quota: probe, Remote: remote}, r.requests, r.weights)
 	if plan == nil {
+		blockers = allocationBlockers(pod, r.requests, effectiveHeld, probe.blocked)
 		if !p.preemption {
 			return nil, fwk.NewStatus(fwk.UnschedulableAndUnresolvable, reason)
 		}
 		return nil, fwk.NewStatus(fwk.Unschedulable, reason)
 	}
 	if cores := allocator.NeuronReservedCores(pod, plan.Devices[awsneuron.AWSNeuronDevice]); cores > 0 && !quota.FitQuotaForPod(pod, 0, cores, awsneuron.AWSNeuronDevice) {
+		blockers = append(blockers, waitKey{quota: pod.Namespace})
 		return nil, fwk.NewStatus(fwk.Unschedulable, common.ResourceQuotaNotFit)
 	}
 	return &candidate{held: held, before: usage, inventory: inventory, used: used, devices: plan.Devices}, nil

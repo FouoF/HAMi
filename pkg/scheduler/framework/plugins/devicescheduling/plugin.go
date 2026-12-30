@@ -67,6 +67,7 @@ func (l PlacementLimits) validate() error {
 }
 
 type Plugin struct {
+	waiting          waitIndex
 	placementLimits  PlacementLimits
 	placementMetrics placementMetrics
 	allocate         monitoring.AllocateTracker

@@ -110,8 +110,15 @@ func (p *Plugin) Reserve(ctx context.Context, state fwk.CycleState, pod *corev1.
 	}
 	// A real Reserve means the scheduler selected a feasible node. Trial
 	// reservations (including victim reprieval) must not increase this count.
+	p.waiting.forget(pod.UID)
+	rev := p.waiting.begin()
+	var blockers []waitKey
+	defer func() { p.finishCheck(pod, rev, blockers) }()
 	kind := monitoring.RequestType(r.requests)
 	if err := p.allocations.Reserve(record, c.inventory, c.used, c.held); err != nil {
+		if errors.Is(err, cache.ErrQuotaConflict) {
+			blockers = append(blockers, waitKey{quota: pod.Namespace})
+		}
 		if errors.Is(err, cache.ErrConflict) {
 			p.outcomes.ObserveAllocationFailure("filter", kind, metrics.FailureReasonNoFit)
 			return fwk.NewStatus(fwk.Unschedulable, err.Error())

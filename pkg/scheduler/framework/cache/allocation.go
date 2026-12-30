@@ -80,17 +80,20 @@ func New(q *device.QuotaManager) *AllocationCache {
 	return &AllocationCache{reservations: make(map[k8stypes.UID]*reservation.Reservation), nodes: make(map[string]*device.NodeInfo), byUID: make(map[k8stypes.UID]*Record), byNode: make(map[string]map[k8stypes.UID]*Record), quota: q}
 }
 
-func (c *AllocationCache) SetInventory(node *device.NodeInfo) {
+// SetInventory publishes the new inventory and returns the prior immutable snapshot.
+func (c *AllocationCache) SetInventory(node *device.NodeInfo) *device.NodeInfo {
 	snapshot := &device.NodeInfo{ID: node.ID, Node: node.Node.DeepCopy(), Devices: make(map[string][]device.DeviceInfo, len(node.Devices))}
 	for vendor, ds := range node.Devices {
 		snapshot.Devices[vendor] = device.DeepCopyDeviceInfos(ds)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if old := c.nodes[node.ID]; old != nil && reflect.DeepEqual(old.Devices, snapshot.Devices) && sameNode(old.Node, snapshot.Node) {
-		return
+	old := c.nodes[node.ID]
+	if old != nil && reflect.DeepEqual(old.Devices, snapshot.Devices) && sameNode(old.Node, snapshot.Node) {
+		return old
 	}
 	c.nodes[node.ID] = snapshot
+	return old
 }
 
 func (c *AllocationCache) RemoveInventory(name string) {
@@ -135,6 +138,7 @@ func (c *AllocationCache) removeLocked(r *Record) {
 }
 
 var ErrConflict = errors.New("device allocation changed")
+var ErrQuotaConflict = fmt.Errorf("%w: quota", ErrConflict)
 
 // Reserve checks every charge currently held on the node. A previously
 // simulated group member must have committed the same plan. A released
@@ -168,7 +172,7 @@ func (c *AllocationCache) Reserve(r *Record, inventory *device.NodeInfo, used ma
 		return fmt.Errorf("%w: GPU reservations on %s", ErrConflict, node)
 	}
 	if !c.quota.TryAddUsage(r.Info.Pod, r.Info.Devices) {
-		return fmt.Errorf("%w: quota for %s/%s", ErrConflict, r.Info.Namespace, r.Info.Name)
+		return fmt.Errorf("%w for %s/%s", ErrQuotaConflict, r.Info.Namespace, r.Info.Name)
 	}
 	c.putLocked(r)
 	return nil

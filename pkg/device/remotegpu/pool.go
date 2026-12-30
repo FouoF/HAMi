@@ -203,8 +203,9 @@ type pool struct {
 	podLister    listerscorev1.PodLister // the scheduler's Pod informer cache; nil lists from the API server
 	podSynced    cache.InformerSynced
 	forcedAt     time.Time
-	refreshing   bool                  // a refresh is already fetching; do not start a second one
-	refreshed    chan struct{}         // closed when the in-flight refresh installs its result
+	refreshing   bool          // a refresh is already fetching; do not start a second one
+	refreshed    chan struct{} // closed when the in-flight refresh installs its result
+	availRev     uint64
 	fleetRev     uint64                // see revision
 	endpoints    map[string]string     // lupine node name -> "host:port"
 	serverLabels map[string]labels.Set // lupine node name -> labels from the same pool snapshot
@@ -553,6 +554,27 @@ func (p *pool) refresh(ctx context.Context) {
 			foreign = append(foreign, id)
 		}
 	}
+	// The scheduler may have retried the client deletion before this pool
+	// observed it. Publish the release with the snapshot, not the Pod event.
+	released := false
+	for id, owners := range p.inUse {
+		for uid, old := range owners {
+			if current, ok := inUse[id][uid]; !ok || current.mem < old.mem || current.users < old.users || old.whole && !current.whole {
+				released = true
+				break
+			}
+		}
+		if released {
+			break
+		}
+	}
+	for endpoint := range p.taken {
+		if !taken[endpoint] {
+			released = true
+			break
+		}
+	}
+	selectorsChanged := !maps.EqualFunc(p.serverLabels, serverLabels, maps.Equal[labels.Set, labels.Set])
 	p.endpoints = endpoints
 	p.serverLabels = serverLabels
 	p.devices = devices
@@ -577,6 +599,7 @@ func (p *pool) refresh(ctx context.Context) {
 			for pod, b := range pods {
 				expired := time.Since(b.at) > heldTTL && !p.binding[pod] && (podLister == nil || unplaced[pod])
 				if _, seen := p.inUse[id][pod]; seen || expired {
+					released = released || (!seen && expired)
 					delete(pods, pod)
 				}
 			}
@@ -590,6 +613,7 @@ func (p *pool) refresh(ctx context.Context) {
 		for pod, h := range p.heldEndpoints {
 			expired := time.Since(h.at) > heldTTL && !p.binding[pod] && (podLister == nil || unplaced[pod])
 			if claims[pod] == h.endpoint || expired {
+				released = released || (claims[pod] != h.endpoint && expired)
 				delete(p.heldEndpoints, pod)
 			}
 		}
@@ -597,6 +621,9 @@ func (p *pool) refresh(ctx context.Context) {
 	// A foreign client is no pod, so nothing else tells the refused pods that it
 	// is gone. A failed scrape keeps the last report and frees nothing.
 	freed := slices.ContainsFunc(foreign, func(id string) bool { return !p.usageLocked(id, "").foreign })
+	if changed || freed || released || selectorsChanged {
+		p.availRev++
+	}
 	if changed || freed {
 		p.fleetRev++
 	}

@@ -936,6 +936,23 @@ func TestPool_NudgesRefusedPodWhenFleetChanges(t *testing.T) {
 	}
 }
 
+func TestAvailabilityRevisionAfterClientRelease(t *testing.T) {
+	nodes := []corev1.Node{lupineNode("gpu-a", "10.0.0.5", "", []*device.DeviceInfo{gpu("GPU-1", 40000)})}
+	holder := holderPod("owner", "gpu-a/GPU-1", 1000, 0)
+	stubFleet(t, nodes, []corev1.Pod{holder}, nil)
+	dev := InitRemoteGPUDevice(testConfig())
+	dev.pool.snapshot(t.Context())
+	rev, fleet := dev.AvailabilityRevision(), dev.FleetRevision()
+	dev.pool.fetchedAt = time.Time{}
+	dev.pool.snapshot(t.Context())
+	assert.Equal(t, rev, dev.AvailabilityRevision())
+	stubFleet(t, nodes, nil, nil)
+	dev.pool.fetchedAt = time.Time{}
+	dev.pool.snapshot(t.Context())
+	assert.Equal(t, dev.AvailabilityRevision(), rev+1)
+	assert.Equal(t, fleet, dev.FleetRevision())
+}
+
 // A refused pod is nudged once no foreign client blocks the card, also when a
 // scrape failed in between, and not before.
 func TestPool_NudgesRefusedPodWhenForeignClientLeaves(t *testing.T) {

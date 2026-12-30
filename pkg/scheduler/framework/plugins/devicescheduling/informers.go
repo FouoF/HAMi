@@ -19,9 +19,11 @@ package devicescheduling
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
@@ -31,6 +33,7 @@ import (
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/device/remotegpu"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/config"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/monitoring"
@@ -44,6 +47,7 @@ func NewWithHandle(ctx context.Context, h fwk.Handle, victims GroupVictims, limi
 		return nil, fmt.Errorf("missing PodGroup victim reader")
 	}
 	p := newPlugin(ctx, h.ClientSet(), cache.New(device.NewQuotaManager()), h, victims, limits)
+	p.waiting.activator = h
 	p.recorder = h.EventRecorder()
 	p.allocate.Profile = h.ProfileName()
 	if err := p.registerInformers(h.SharedInformerFactory()); err != nil {
@@ -95,12 +99,18 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 		if !ok {
 			return
 		}
-		if err := p.allocations.Observe(pod); err != nil {
+		if !pending(pod) {
+			p.waiting.forget(pod.UID)
+		}
+		if changed, err := p.allocations.ObserveChanges(pod); err != nil {
 			klog.ErrorS(err, "Cannot reconstruct device allocation", "pod", klog.KObj(pod), "node", pod.Spec.NodeName)
+		} else if changed {
+			p.wake(waitKey{quota: pod.Namespace})
 		}
 	}
 	// One informer registration processes its notifications sequentially.
 	initialized := make(map[string]bool)
+	var fleetRevision uint64
 	onNode := func(obj any) {
 		node, ok := obj.(*corev1.Node)
 		if !ok {
@@ -136,8 +146,16 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 			p.allocations.RemoveInventory(node.Name)
 			return
 		}
-		p.allocations.SetInventory(info)
+		previous := p.allocations.SetInventory(info)
 		p.lastSync.Store(time.Now().Unix())
+		if remote, ok := device.GetDevices()[remotegpu.RemoteGPUCommonWord].(*remotegpu.RemoteGPUDevices); ok && len(info.Devices[remotegpu.RemoteGPUCommonWord]) > 0 {
+			// Client nodes publish the same fleet at different times. A pod
+			// pinned to a later node must get another chance when it catches up.
+			if rev := remote.AvailabilityRevision(); rev != fleetRevision || previous == nil || !reflect.DeepEqual(previous.Devices[remotegpu.RemoteGPUCommonWord], info.Devices[remotegpu.RemoteGPUCommonWord]) {
+				fleetRevision = rev
+				p.wake(remoteFleet)
+			}
+		}
 	}
 	// A resync also picks up changes to a remote pool that do not update
 	// the annotations of the node on which a client runs.
@@ -162,7 +180,7 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 				if config.GPUReservations {
 					p.deletedOwners.Add(previous.UID, time.Now())
 				}
-				p.allocations.Delete(previous.UID)
+				p.removePod(previous)
 			}
 			onPod(obj)
 		},
@@ -172,7 +190,7 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 				if config.GPUReservations {
 					p.deletedOwners.Add(pod.UID, time.Now())
 				}
-				p.allocations.Delete(pod.UID)
+				p.removePod(pod)
 			}
 		},
 	})
@@ -190,10 +208,10 @@ func (p *Plugin) registerInformers(factory informers.SharedInformerFactory) erro
 }
 
 func (p *Plugin) quotaHandlers() toolscache.ResourceEventHandlerFuncs {
-	return quotaHandlers(p.allocations.Quota(), p.recorder)
+	return quotaHandlers(p.allocations.Quota(), p.recorder, p.wake)
 }
 
-func quotaHandlers(q *device.QuotaManager, recorder events.EventRecorderLogger) toolscache.ResourceEventHandlerFuncs {
+func quotaHandlers(q *device.QuotaManager, recorder events.EventRecorderLogger, wake func(waitKey)) toolscache.ResourceEventHandlerFuncs {
 	warn := func(previous, current *corev1.ResourceQuota) {
 		if recorder == nil {
 			return
@@ -214,13 +232,26 @@ func quotaHandlers(q *device.QuotaManager, recorder events.EventRecorderLogger) 
 			current, valid := obj.(*corev1.ResourceQuota)
 			if ok && valid {
 				q.UpdateQuota(previous, current)
+				if wake != nil && !equality.Semantic.DeepEqual(previous.Spec, current.Spec) {
+					wake(waitKey{quota: current.Namespace})
+				}
 				warn(previous, current)
 			}
 		},
 		DeleteFunc: func(obj any) {
 			if quota := deleted[corev1.ResourceQuota](obj); quota != nil {
 				q.DelQuota(quota)
+				if wake != nil {
+					wake(waitKey{quota: quota.Namespace})
+				}
 			}
 		},
+	}
+}
+
+func (p *Plugin) removePod(pod *corev1.Pod) {
+	p.waiting.forget(pod.UID)
+	if p.allocations.Delete(pod.UID) {
+		p.wake(waitKey{quota: pod.Namespace})
 	}
 }

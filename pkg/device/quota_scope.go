@@ -284,16 +284,16 @@ func (q *QuotaManager) trackPodUsageLocked(pod *corev1.Pod, sub, add map[string]
 // RefreshPodScopes moves a tracked pod's usage between scoped quotas when
 // its scopes changed without a change in its devices, for example when a
 // running pod gets activeDeadlineSeconds. The usage itself is not changed.
-func (q *QuotaManager) RefreshPodScopes(pod *corev1.Pod) {
+func (q *QuotaManager) RefreshPodScopes(pod *corev1.Pod) bool {
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
 	entry := q.podUsages[pod.Namespace][podKey(pod)]
 	if entry == nil {
-		return
+		return false
 	}
 	scopes := scopesOf(pod)
 	if scopes == entry.scopes {
-		return
+		return false
 	}
 	for _, sq := range q.scoped[pod.Namespace] {
 		if sq.matches(entry.scopes) {
@@ -304,6 +304,7 @@ func (q *QuotaManager) RefreshPodScopes(pod *corev1.Pod) {
 		}
 	}
 	entry.scopes = scopes
+	return true
 }
 
 // addScopedQuotaLocked stores a scoped quota and counts the usage of the

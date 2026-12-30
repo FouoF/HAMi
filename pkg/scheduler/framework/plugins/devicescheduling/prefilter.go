@@ -36,6 +36,9 @@ func (p *Plugin) PreFilter(ctx context.Context, state fwk.CycleState, pod *corev
 	if err != nil {
 		return nil, fwk.AsStatus(err)
 	}
+	if !state.IsPodGroupSchedulingCycle() {
+		p.waiting.forget(pod.UID)
+	}
 	// A placeholder can never allocate. In particular, don't wait again
 	// for informer sync if that already exhausted the search budget.
 	if target != nil && target.reject != "" {

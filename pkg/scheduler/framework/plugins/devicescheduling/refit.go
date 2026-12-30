@@ -89,7 +89,7 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 			trial := request{requests: requests, nominated: make(map[string]nominations)}
 			p.collectNominations(ctx, pod, req.NodeName, trial.nominated)
 			var nominees []*device.PodInfo
-			if st := trial.protect(usage, v.Records, quota, v, &nominees, new(device.RemoteUsage)); st != nil {
+			if _, st := trial.protect(usage, v.Records, quota, v, &nominees, new(device.RemoteUsage)); st != nil {
 				return nil, st.AsError()
 			}
 			entries = cache.Held(v.Reservations, pod, v.Records, nominees)
@@ -133,6 +133,7 @@ func (p *Plugin) Refit(ctx context.Context, req device.NumaRefitRequest, token s
 		return refuse(metrics.FailureReasonAnnotationPatch, fmt.Errorf("patched allocation differs from NUMA plan for %s", pod.UID))
 	}
 	p.allocations.FinishRefit(next, true)
+	p.wake(waitKey{quota: pod.Namespace})
 	p.outcomes.ObserveAllocation("refit", req.DeviceType)
 	if p.recorder != nil {
 		p.recorder.Eventf(pod, nil, corev1.EventTypeNormal, "DeviceRefit", "Refit", "Updated container %d on %s", req.ContainerIndex, req.NodeName)
@@ -166,7 +167,11 @@ func (p *Plugin) resolveRefit(old *corev1.Pod, next *cache.Record) {
 				return false, nil
 			}
 		}
-		p.allocations.FinishRefit(next, matchesLayout(current, next))
+		committed := matchesLayout(current, next)
+		p.allocations.FinishRefit(next, committed)
+		if committed {
+			p.wake(waitKey{quota: current.Namespace})
+		}
 		return true, nil
 	})
 	if err != nil && p.ctx.Err() == nil {

@@ -93,60 +93,69 @@ func effective(p *corev1.Pod, raw device.PodDevices) device.PodDevices {
 // Observe handles events from a single ordered Pod informer. Unbound
 // annotations cannot create, supersede or release a reservation.
 func (c *AllocationCache) Observe(p *corev1.Pod) error {
+	_, err := c.ObserveChanges(p)
+	return err
+}
+
+// ObserveChanges reports whether a previous quota charge may have been freed.
+func (c *AllocationCache) ObserveChanges(p *corev1.Pod) (bool, error) {
 	if terminal(p) {
-		c.Delete(p.UID)
-		return nil
+		return c.Delete(p.UID), nil
 	}
 	if p.Spec.NodeName == "" {
-		return nil
+		return false, nil
 	}
 	next, err := DecodeBound(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var changed bool
 	previous := c.byUID[p.UID]
 	if next == nil {
 		if previous != nil {
-			return fmt.Errorf("bound pod %s lost its allocation", p.UID)
+			return false, fmt.Errorf("bound pod %s lost its allocation", p.UID)
 		}
-		return nil
+		return false, nil
 	}
 	if previous == nil {
 		c.quota.AddUsage(p, next.Info.Devices)
 	} else {
 		if previous.Info.NodeID != next.Info.NodeID || previous.Attempt != next.Attempt {
-			return fmt.Errorf("%w: observed inconsistent binding for %s", ErrConflict, p.UID)
+			return false, fmt.Errorf("%w: observed inconsistent binding for %s", ErrConflict, p.UID)
 		}
 		if move := c.moves[p.UID]; move != nil && reflect.DeepEqual(move.Info.RawDevices, next.Info.RawDevices) {
 			delete(c.moves, p.UID)
 			delete(c.awaiting, p.UID)
 		} else if expected := c.awaiting[p.UID]; expected != nil {
 			if !reflect.DeepEqual(expected.Info.RawDevices, next.Info.RawDevices) {
-				return nil
+				return false, nil
 			}
 			delete(c.awaiting, p.UID)
 		}
 		if !previous.Bound && !reflect.DeepEqual(previous.Info.Devices, next.Info.Devices) && !util.AllNonSidecarInitContainersSucceeded(p) {
-			return fmt.Errorf("%w: bound layout differs from reserved devices for %s", ErrConflict, p.UID)
+			return false, fmt.Errorf("%w: bound layout differs from reserved devices for %s", ErrConflict, p.UID)
 		}
 		if reflect.DeepEqual(previous.Info.Devices, next.Info.Devices) {
-			c.quota.RefreshPodScopes(p)
+			changed = c.quota.RefreshPodScopes(p)
 		} else {
+			changed = true
 			c.quota.ReplaceUsage(p, previous.Info.Devices, next.Info.Devices)
 		}
 	}
 	c.putLocked(next)
-	return nil
+	return changed, nil
 }
 
 // Delete is for final deletion or a terminal phase. A deletion timestamp
 // by itself still represents a running device consumer.
-func (c *AllocationCache) Delete(uid k8stypes.UID) {
+func (c *AllocationCache) Delete(uid k8stypes.UID) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r := c.byUID[uid]; r != nil {
 		c.removeLocked(r)
+		return true
 	}
+	return false
 }

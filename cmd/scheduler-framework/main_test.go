@@ -78,7 +78,21 @@ func TestPodGroupPreemption(t *testing.T) {
 	runBinding(t, true, true)
 }
 
+func TestQuotaIncreaseReactivatesPod(t *testing.T) {
+	runBindingCase(t, false, false, &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu", Namespace: "default", UID: "quota", ResourceVersion: "1"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"limits.nvidia.com/gpumem": resource.MustParse("4096")}},
+	})
+}
+
 func runBinding(t *testing.T, gang, preempt bool) {
+	t.Helper()
+	runBindingCase(t, gang, preempt, nil)
+}
+
+func runBindingCase(t *testing.T, gang, preempt bool, quota *corev1.ResourceQuota) {
+	device.NewQuotaManager().Reset()
+	t.Cleanup(device.NewQuotaManager().Reset)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	const schedulerName = "hami-scheduler"
@@ -91,6 +105,10 @@ func runBinding(t *testing.T, gang, preempt bool) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node", ResourceVersion: "1", Annotations: map[string]string{nvidia.RegisterAnnos: device.MarshalNodeDevices([]*device.DeviceInfo{card})}}, Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{gpu: resource.MustParse("4"), corev1.ResourcePods: resource.MustParse("100")}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "pod-1", ResourceVersion: "2"}, Spec: corev1.PodSpec{SchedulerName: schedulerName, Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{gpu: resource.MustParse("1")}}}}}}
 	objects := []runtime.Object{node, pod}
+	if quota != nil {
+		pod.Spec.Containers[0].Resources.Limits["nvidia.com/gpumem"] = resource.MustParse("8192")
+		objects = append(objects, quota)
+	}
 	expected := map[string]string{"job": "node"}
 	nodes := []string{node.Name}
 	if preempt {
@@ -227,6 +245,7 @@ func runBinding(t *testing.T, gang, preempt bool) {
 	go func() { defer close(done); sched.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	remaining := len(expected)
+	raised := false
 	for remaining > 0 {
 		select {
 		case err := <-bound:
@@ -236,6 +255,16 @@ func runBinding(t *testing.T, gang, preempt bool) {
 			remaining--
 		case msg := <-recorder.Events:
 			t.Log(msg)
+			// No Pod or Node update to rescue a missed quota notification.
+			if quota != nil && !raised && strings.Contains(msg, "ResourceQuotaNotFit") {
+				larger := quota.DeepCopy()
+				larger.ResourceVersion = "2"
+				larger.Spec.Hard["limits.nvidia.com/gpumem"] = resource.MustParse("8192")
+				if _, err := cs.CoreV1().ResourceQuotas(quota.Namespace).Update(ctx, larger, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				raised = true
+			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -247,6 +276,9 @@ func runBinding(t *testing.T, gang, preempt bool) {
 				t.Fatalf("expected victim %s to be deleted, got %v", name, err)
 			}
 		}
+	}
+	if quota != nil && !raised {
+		t.Fatal("bound before quota was increased")
 	}
 	// Complete device delivery after the fake binding subresource returns.
 	for name, target := range expected {
@@ -295,6 +327,10 @@ func runBinding(t *testing.T, gang, preempt bool) {
 	if preempt {
 		preemptions = 1
 	}
+	filterFailures := preemptions * want
+	if raised {
+		filterFailures++
+	}
 	for key, value := range map[string]float64{
 		"hami_scheduler_allocations_total/allocate":        want,
 		"hami_scheduler_allocations_total/bind":            want,
@@ -303,7 +339,7 @@ func runBinding(t *testing.T, gang, preempt bool) {
 		"hami_scheduler_preemptions_total/preempt":         preemptions,
 		"hami_scheduler_preemption_failures_total/preempt": 0,
 		"hami_scheduler_preemption_duration_seconds/":      preemptions,
-		"hami_scheduler_allocation_failures_total/filter":  preemptions * want,
+		"hami_scheduler_allocation_failures_total/filter":  filterFailures,
 	} {
 		if counts[key] != value {
 			t.Errorf("%s got %v want %v", key, counts[key], value)

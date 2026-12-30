@@ -65,7 +65,7 @@ func (p *Plugin) StartAdmissionQuota() (func() *device.QuotaManager, error) {
 	if err != nil {
 		return nil, err
 	}
-	quotas, err := core.ResourceQuotas().Informer().AddEventHandler(quotaHandlers(q, nil))
+	quotas, err := core.ResourceQuotas().Informer().AddEventHandler(quotaHandlers(q, nil, nil))
 	if err != nil {
 		return nil, err
 	}

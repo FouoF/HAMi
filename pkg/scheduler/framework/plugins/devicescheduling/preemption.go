@@ -117,7 +117,7 @@ func overlaps(a, b device.PodDeviceRequests) bool {
 
 // Protect nominations in both framework Filter calls, even when the second
 // call sees the original NodeInfo without the temporarily added pods.
-func (r *request) protect(usage *allocator.NodeUsage, used map[k8stypes.UID]*cache.Record, quota *device.HypotheticalUsage, view cache.View, nominees *[]*device.PodInfo, remote *device.RemoteUsage) *fwk.Status {
+func (r *request) protect(usage *allocator.NodeUsage, used map[k8stypes.UID]*cache.Record, quota *device.HypotheticalUsage, view cache.View, nominees *[]*device.PodInfo, remote *device.RemoteUsage) ([]waitKey, *fwk.Status) {
 	ns := r.nominated[usage.Node.Name]
 	ordered := slices.SortedFunc(maps.Values(ns), func(a, b *corev1.Pod) int {
 		if result := cmp.Compare(corev1helpers.PodPriority(b), corev1helpers.PodPriority(a)); result != 0 {
@@ -131,25 +131,27 @@ func (r *request) protect(usage *allocator.NodeUsage, used map[k8stypes.UID]*cac
 		}
 		requests, err := device.Resourcereqs(pod)
 		if err != nil {
-			return fwk.NewStatus(fwk.Unschedulable, err.Error())
+			return nil, fwk.NewStatus(fwk.Unschedulable, err.Error())
 		}
 		if !overlaps(r.requests, requests) {
 			continue
 		}
 		weights, err := util.GetDeviceScoringWeightsByPod(pod)
 		if err != nil {
-			return fwk.NewStatus(fwk.Unschedulable, err.Error())
+			return nil, fwk.NewStatus(fwk.Unschedulable, err.Error())
 		}
 		// Use the nominee's own sorting rules on its private copy.
 		trial := usage.CloneUsage()
-		for _, entry := range cache.Held(view.Reservations, pod, used, *nominees) {
+		held := cache.Held(view.Reservations, pod, used, *nominees)
+		for _, entry := range held {
 			trial.AddPod(entry)
 		}
 		trial.Devices.Policy = util.GetGPUSchedulerPolicyByPod(device.GPUSchedulerPolicy, pod)
 		trial.Devices.NumaBind = allocator.NumaBindingRequested(pod)
-		plan, reason := allocator.Allocate(trial, &device.SchedulingContext{Pod: pod, NodeInfo: usage.NodeInfo, Quota: quota, Remote: remote}, requests, weights)
+		probe := &quotaProbe{HypotheticalUsage: quota}
+		plan, reason := allocator.Allocate(trial, &device.SchedulingContext{Pod: pod, NodeInfo: usage.NodeInfo, Quota: probe, Remote: remote}, requests, weights)
 		if plan == nil {
-			return fwk.NewStatus(fwk.Unschedulable, "nominated pod "+pod.Name+": "+reason)
+			return allocationBlockers(pod, requests, held, probe.blocked), fwk.NewStatus(fwk.Unschedulable, "nominated pod "+pod.Name+": "+reason)
 		}
 		reservation := cache.NewRecord(pod, usage.Node.Name, "", plan.Devices)
 		usage.AddPod(reservation.Info)
@@ -157,7 +159,7 @@ func (r *request) protect(usage *allocator.NodeUsage, used map[k8stypes.UID]*cac
 		remote.Added = append(remote.Added, reservation.Info)
 		quota.Add(pod, plan.Devices)
 	}
-	return nil
+	return nil, nil
 }
 
 func (p *Plugin) collectNominations(ctx context.Context, pod *corev1.Pod, name string, result map[string]nominations) {

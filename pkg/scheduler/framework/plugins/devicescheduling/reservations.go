@@ -63,7 +63,7 @@ func (p *Plugin) registerReservations(h fwk.Handle) (func(context.Context), erro
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, r); err != nil {
 			klog.Fatalf("invalid GPUReservation: %v", err)
 		}
-		p.allocations.ReplaceReservation(old, r)
+		p.replaceReservation(old, r)
 	}
 	reg, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) { update("", obj) },
@@ -76,7 +76,7 @@ func (p *Plugin) registerReservations(h fwk.Handle) (func(context.Context), erro
 		},
 		DeleteFunc: func(obj any) {
 			if r := deleted[unstructured.Unstructured](obj); r != nil {
-				p.allocations.ReplaceReservation(r.GetUID(), nil)
+				p.replaceReservation(r.GetUID(), nil)
 			}
 		},
 	})
@@ -188,4 +188,11 @@ func (p *Plugin) reservationStatus(r *reservation.Reservation, pods []*corev1.Po
 		return release(reason)
 	}
 	return reservation.Status{Phase: reservation.Held}, nil
+}
+
+func (p *Plugin) replaceReservation(old k8stypes.UID, r *reservation.Reservation) {
+	p.allocations.ReplaceReservation(old, r)
+	if old != "" {
+		p.wake(waitKey{reservation: old})
+	}
 }

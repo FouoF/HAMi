@@ -284,6 +284,10 @@ func (p *Plugin) reconcile(ctx context.Context, d *delivery) error {
 		return err
 	}
 	if p.allocations.Unreserve(info.UID, info.NodeID, r.Attempt) {
+		p.wake(waitKey{quota: info.Namespace})
+		if d.remote != nil {
+			p.wake(remoteFleet)
+		}
 		p.outcomes.ObserveBindRollback("bind", d.vendor(), d.failure)
 		if p.recorder != nil {
 			p.recorder.Eventf(info.Pod, nil, corev1.EventTypeWarning, "DeviceRollback", "Unreserve", "Released %s devices on %s", d.vendor(), info.NodeID)
