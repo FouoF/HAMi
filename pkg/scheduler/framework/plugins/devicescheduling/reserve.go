@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -115,7 +116,12 @@ func (p *Plugin) Reserve(ctx context.Context, state fwk.CycleState, pod *corev1.
 	var blockers []waitKey
 	defer func() { p.finishCheck(pod, rev, blockers) }()
 	kind := monitoring.RequestType(r.requests)
-	if err := p.allocations.Reserve(record, c.inventory, c.used, c.held); err != nil {
+	err = p.allocations.Reserve(record, c.inventory, c.used, c.held)
+	if log := klog.FromContext(ctx).V(5); log.Enabled() {
+		log.Info("HAMi device reservation", "pod", klog.KObj(pod), "uid", pod.UID, "attempt", r.attempt,
+			"node", node, "used", slices.Sorted(maps.Keys(c.used)), "error", err)
+	}
+	if err != nil {
 		if errors.Is(err, cache.ErrQuotaConflict) {
 			blockers = append(blockers, waitKey{quota: pod.Namespace})
 		}
@@ -157,6 +163,7 @@ func (p *Plugin) Unreserve(ctx context.Context, state fwk.CycleState, pod *corev
 		}
 		return
 	}
+	klog.FromContext(ctx).V(5).Info("HAMi device unreserve", "pod", klog.KObj(pod), "uid", pod.UID, "attempt", r.attempt, "node", node)
 	if d, err := readState[*delivery](state, deliveryKey); err == nil && d.record.Attempt == r.attempt && d.record.Info.NodeID == node {
 		p.rollback(d)
 	}

@@ -140,9 +140,9 @@ func (c *AllocationCache) removeLocked(r *Record) {
 var ErrConflict = errors.New("device allocation changed")
 var ErrQuotaConflict = fmt.Errorf("%w: quota", ErrConflict)
 
-// Reserve checks every charge currently held on the node. A previously
-// simulated group member must have committed the same plan. A released
-// allocation can only add capacity. Refit replaces the immutable record.
+// Reserve revalidates the device layouts selected by Filter. NodeInfo owns
+// ordinary Pod membership. An unresolved binding remains protected even
+// after the scheduler forgets the assumed Pod.
 func (c *AllocationCache) Reserve(r *Record, inventory *device.NodeInfo, used map[k8stypes.UID]*Record, held []*device.PodInfo) error {
 	node, uid := r.Info.NodeID, r.Info.UID
 	if uid == "" || r.Attempt == "" || node == "" || inventory == nil {
@@ -159,16 +159,29 @@ func (c *AllocationCache) Reserve(r *Record, inventory *device.NodeInfo, used ma
 		}
 		return fmt.Errorf("%w: pod %s already reserved", ErrConflict, uid)
 	}
+	active := c.reservationsLocked(node)
+	var members map[k8stypes.UID]*Record
+	if len(active) > 0 {
+		members = make(map[k8stypes.UID]*Record, len(used))
+	}
 	for id, current := range c.byNode[node] {
 		expected := used[id]
-		if current == expected {
-			continue
+		if expected == nil {
+			// A bound victim can outlive its NodeInfo entry until the Pod
+			// informer catches up. Do not release its quota or mutate the cache here.
+			if current.Bound && !current.Uncertain {
+				continue
+			}
+			return fmt.Errorf("%w: unresolved binding for pod %s on %s", ErrConflict, id, node)
 		}
-		if expected == nil || expected.Attempt != current.Attempt || !reflect.DeepEqual(expected.Info.RawDevices, current.Info.RawDevices) || !reflect.DeepEqual(expected.Info.Devices, current.Info.Devices) || expected.Info.Annotations[nvidia.MigAllocationsAnnotation] != current.Info.Annotations[nvidia.MigAllocationsAnnotation] {
+		if !sameAllocation(expected, current) {
 			return fmt.Errorf("%w: pod %s on %s", ErrConflict, id, node)
 		}
+		if members != nil {
+			members[id] = current
+		}
 	}
-	if !reflect.DeepEqual(held, Held(c.reservationsLocked(node), r.Info.Pod, c.byNode[node], nil)) {
+	if !reflect.DeepEqual(held, Held(active, r.Info.Pod, members, nil)) {
 		return fmt.Errorf("%w: GPU reservations on %s", ErrConflict, node)
 	}
 	if !c.quota.TryAddUsage(r.Info.Pod, r.Info.Devices) {
@@ -176,6 +189,14 @@ func (c *AllocationCache) Reserve(r *Record, inventory *device.NodeInfo, used ma
 	}
 	c.putLocked(r)
 	return nil
+}
+
+// An informer update can replace a record without changing the allocation.
+func sameAllocation(expected, current *Record) bool {
+	return expected == current || (expected.Attempt == current.Attempt &&
+		reflect.DeepEqual(expected.Info.RawDevices, current.Info.RawDevices) &&
+		reflect.DeepEqual(expected.Info.Devices, current.Info.Devices) &&
+		expected.Info.Annotations[nvidia.MigAllocationsAnnotation] == current.Info.Annotations[nvidia.MigAllocationsAnnotation])
 }
 
 // Unreserve cannot release a bound pod or a newer attempt.

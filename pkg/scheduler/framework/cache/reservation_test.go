@@ -59,3 +59,27 @@ func TestTakeoverAfterVictimRemoval(t *testing.T) {
 	require.EqualValues(t, 8, after[0].Devices[gpu][0][0].Usedmem)
 	require.EqualValues(t, 30, after[0].Devices[gpu][0][0].Usedcores)
 }
+
+func TestReserveRechecksTakeoverWithFilterMembership(t *testing.T) {
+	store, pod, raw := fixture(t)
+	inventory := store.View("a").Inventory
+	victim := pod.DeepCopy()
+	victim.UID, victim.Name = "victim", "victim"
+	gpu := nvidia.NvidiaGPUDevice
+	record := NewRecord(victim, "a", "old", device.PodDevices{gpu: {{{UUID: "gpu", Type: gpu, Usedmem: 5}}}})
+	require.NoError(t, store.Reserve(record, inventory, nil, nil))
+	require.NoError(t, store.Confirm(victim.UID, "a", record.Attempt))
+	r := &reservation.Reservation{
+		ObjectMeta: metav1.ObjectMeta{UID: "claim", Namespace: pod.Namespace, CreationTimestamp: metav1.Now()},
+		Spec:       reservation.Spec{NodeName: "a", PodUID: "owner", TTLSeconds: 300, TakesOver: []k8stypes.UID{victim.UID}, Devices: []reservation.Device{{UUID: "gpu", MemoryMiB: 8}}},
+	}
+	store.ReplaceReservation("", r)
+	view := store.View("a")
+	stale := Held(view.Reservations, pod, view.Records, nil)
+	full := Held(view.Reservations, pod, nil, nil)
+	require.EqualValues(t, 3, stale[0].Devices[gpu][0][0].Usedmem)
+	require.EqualValues(t, 8, full[0].Devices[gpu][0][0].Usedmem)
+	request := NewRecord(pod, "a", "new", raw)
+	require.ErrorIs(t, store.Reserve(request, inventory, nil, stale), ErrConflict)
+	require.NoError(t, store.Reserve(request, inventory, nil, full))
+}

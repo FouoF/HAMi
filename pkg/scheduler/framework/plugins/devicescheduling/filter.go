@@ -19,10 +19,13 @@ package devicescheduling
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -32,7 +35,7 @@ import (
 	"github.com/Project-HAMi/HAMi/pkg/scheduler/framework/cache"
 )
 
-func (p *Plugin) Filter(_ context.Context, state fwk.CycleState, pod *corev1.Pod, node fwk.NodeInfo) *fwk.Status {
+func (p *Plugin) Filter(ctx context.Context, state fwk.CycleState, pod *corev1.Pod, node fwk.NodeInfo) *fwk.Status {
 	r, err := readState[*request](state, requestKey)
 	if err != nil {
 		return fwk.AsStatus(err)
@@ -58,6 +61,11 @@ func (p *Plugin) Filter(_ context.Context, state fwk.CycleState, pod *corev1.Pod
 	}
 
 	c, st := p.evaluate(r, pod, node, trials)
+	if log := klog.FromContext(ctx).V(5); log.Enabled() {
+		log.Info("HAMi device evaluation", "pod", klog.KObj(pod), "uid", pod.UID, "attempt", r.attempt, "node", name,
+			"nominatedNode", pod.Status.NominatedNodeName, "nominees", slices.Sorted(maps.Keys(r.nominated[name])),
+			"removed", slices.Sorted(maps.Keys(r.removed)), "status", st.Code(), "reason", st.Message())
+	}
 	if st != nil {
 		return st
 	}

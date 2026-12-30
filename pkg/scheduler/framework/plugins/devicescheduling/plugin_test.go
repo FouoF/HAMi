@@ -460,3 +460,27 @@ func TestSelfNominationFilterClone(t *testing.T) {
 	require.Nil(t, p.Reserve(ctx, state, pod, n.name))
 	p.Unreserve(ctx, state, pod, n.name)
 }
+
+// The scheduler has processed the victim deletion, but HAMi's informer has
+// not. The winner must commit in this cycle or it loses its nomination.
+func TestReserveAfterVictimLeftNodeInfo(t *testing.T) {
+	p, _, winner := setup(t)
+	ctx := t.Context()
+	victim := winner.DeepCopy()
+	victim.UID, victim.Spec.NodeName = "victim", "a"
+	addResident(t, p, victim)
+	require.NoError(t, p.allocations.Confirm(victim.UID, "a", string(victim.UID)))
+	n := testNode{name: "a"}
+	state := &cycle{}
+	_, st := p.PreFilter(ctx, state, winner, []fwk.NodeInfo{n})
+	require.Nil(t, st)
+	require.Nil(t, p.Filter(ctx, state, winner, n))
+	plan, err := testCandidate(state, n.name)
+	require.NoError(t, err)
+	require.Empty(t, plan.used)
+	require.Nil(t, p.Reserve(ctx, state, winner, n.name))
+	require.NotNil(t, p.allocations.Lookup(victim.UID))
+	p.removePod(victim)
+	require.NotNil(t, p.allocations.Lookup(winner.UID))
+	p.Unreserve(ctx, state, winner, n.name)
+}

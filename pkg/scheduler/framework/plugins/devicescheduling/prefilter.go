@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	fwk "k8s.io/kube-scheduler/framework"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -98,5 +99,7 @@ func (p *Plugin) parseRequest(ctx context.Context, pod *corev1.Pod, nodes []fwk.
 	}
 	r.attempt = uuid.NewString()
 	r.nominated = p.nominations(ctx, pod, nodes)
+	klog.FromContext(ctx).V(5).Info("HAMi device request", "pod", klog.KObj(pod), "uid", pod.UID, "attempt", r.attempt,
+		"nominatedNode", pod.Status.NominatedNodeName, "nodesWithNominees", len(r.nominated))
 	return r, nil
 }

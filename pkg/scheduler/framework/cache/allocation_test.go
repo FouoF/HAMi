@@ -199,3 +199,26 @@ func TestRefitPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestReserveProtectsUnresolvedBindingAndPreservesQuota(t *testing.T) {
+	store, previous, raw := fixture(t)
+	inventory := store.View("a").Inventory
+	first := NewRecord(previous, "a", "first", raw)
+	require.NoError(t, store.Reserve(first, inventory, nil, nil))
+	next := previous.DeepCopy()
+	next.UID, next.Name = "next", "next"
+	request := NewRecord(next, "a", "next", raw)
+	// No Pod in NodeInfo. An ambiguous bind still owns the device.
+	store.MarkUncertain(first)
+	require.ErrorIs(t, store.Reserve(request, inventory, nil, nil), ErrConflict)
+	require.True(t, store.Lookup(previous.UID).Uncertain)
+	require.EqualValues(t, 6, used(store))
+	// A confirmed allocation absent from NodeInfo no longer blocks the
+	// device check. Its namespace charge remains until informer cleanup.
+	require.NoError(t, store.Confirm(previous.UID, "a", first.Attempt))
+	require.ErrorIs(t, store.Reserve(request, inventory, nil, nil), ErrQuotaConflict)
+	require.EqualValues(t, 6, used(store))
+	require.True(t, store.Delete(previous.UID))
+	require.NoError(t, store.Reserve(request, inventory, nil, nil))
+	require.EqualValues(t, 6, used(store))
+}
